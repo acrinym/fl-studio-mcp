@@ -90,12 +90,12 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
         total_skipped_occurrences += occurrences
 
     for clip_index, clip in enumerate(graph["clips"]):
-        if not clip["notes"]:
+        if not clip["notes"] and clip["reference"] is None:
             continue
         reasons = []
         if clip["time_unit"] != "beats" or clip["content_time_unit"] != "beats":
             reasons.append("unsupported_time_unit")
-        if clip["reference"] is not None:
+        if clip["reference"] is not None and clip.get("reference_resolved_as") != "Notes":
             reasons.append("clip_reference_not_resolved")
         if clip["nested_clips"]:
             reasons.append("nested_clip_timing_not_resolved")
@@ -112,6 +112,8 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
                     "reasons": reasons,
                 }
             )
+            continue
+        if not clip["notes"]:
             continue
 
         windows, error = _playback_windows(clip)

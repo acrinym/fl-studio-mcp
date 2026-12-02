@@ -151,6 +151,15 @@ def audit_native_flp_bundle(output_dir: str, source_path: str) -> dict:
         "native_note_patterns": len(assigned),
         "native_playlist_clips": len(assigned),
         "native_mapped_notes": exported_notes,
+        **(
+            {
+                "native_referenced_note_clips": sum(
+                    x["clip"].get("reference_resolved_as") == "Notes" for x in assigned
+                )
+            }
+            if any(c["reference"] is not None for c in graph["clips"])
+            else {}
+        ),
         "native_looped_note_clips": sum(x["clip"]["loop_start"] is not None for x in assigned),
         "native_offset_note_clips": sum(x["clip"]["play_start"] != 0 for x in assigned),
         "native_mapped_source_tracks": len(slots),

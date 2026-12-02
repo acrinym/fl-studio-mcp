@@ -35,7 +35,7 @@ def _sha(path: Path) -> str:
 
 def _source_feature_inventory(graph: dict) -> dict:
     """Account for native-app semantics we cannot reconstruct, not only notes."""
-    return {
+    inventory = {
         "source_tracks": len(graph["tracks"]),
         "source_static_time_signature": graph["transport"]["signature"],
         "source_clips": len(graph["clips"]),
@@ -55,6 +55,16 @@ def _source_feature_inventory(graph: dict) -> dict:
             d["kind"] == "external_resource_not_read" for d in graph["diagnostics"]
         ),
     }
+    # Keep ordinary v1 receipts auditable when their source contains no aliases.
+    if any(c["reference"] is not None for c in graph["clips"]):
+        inventory["resolved_note_references"] = sum(
+            c.get("reference_resolved_as") == "Notes" for c in graph["clips"]
+        )
+        inventory["unresolved_clip_references"] = sum(
+            c["reference"] is not None and c.get("reference_resolved_as") != "Notes"
+            for c in graph["clips"]
+        )
+    return inventory
 
 
 def _readback_matches(project, assignments: list[dict], ppq: int) -> None:
@@ -278,6 +288,15 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
                 "native_note_patterns": len(assigned),
                 "native_playlist_clips": len(assigned),
                 "native_mapped_notes": exported_notes,
+                **(
+                    {
+                        "native_referenced_note_clips": sum(
+                            x["clip"].get("reference_resolved_as") == "Notes" for x in assigned
+                        )
+                    }
+                    if any(c["reference"] is not None for c in graph["clips"])
+                    else {}
+                ),
                 "native_looped_note_clips": sum(
                     x["clip"]["loop_start"] is not None for x in assigned
                 ),

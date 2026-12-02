@@ -235,6 +235,18 @@ def read_dawproject(path: str) -> dict:
                 result["diagnostics"].append(
                     {"kind": "unresolved_routing", "track_id": track["id"], "destination": dest}
                 )
+        # XML IDs identify timelines that can be reused by linked arrangement clips.
+        # Resolve Notes only; other timeline kinds require different playback rules.
+        reference_targets: dict[str, ET.Element] = {}
+        ambiguous_reference_ids: set[str] = set()
+        for element in root.iter():
+            identifier = element.get("id")
+            if identifier:
+                if identifier in reference_targets:
+                    ambiguous_reference_ids.add(identifier)
+                else:
+                    reference_targets[identifier] = element
+
         arrangement = _child(root, "Arrangement")
         if arrangement is not None:
             for group in _descendants(arrangement, "Markers"):
@@ -276,8 +288,33 @@ def read_dawproject(path: str) -> dict:
                     length = _number(node.get("duration"), "Clip.duration", default=0)
                     if start < 0 or length < 0:
                         raise ValueError("Negative DAWproject clip time/duration")
+                    reference_id = node.get("reference")
+                    reference_kind = None
+                    note_source = node
+                    if reference_id:
+                        target = reference_targets.get(reference_id)
+                        if reference_id in ambiguous_reference_ids:
+                            reason = "ambiguous_clip_reference"
+                        elif target is None:
+                            reason = "missing_clip_reference"
+                        elif _tag(target) != "Notes":
+                            reason = "unsupported_clip_reference_type"
+                        elif len(node):
+                            reason = "conflicting_clip_reference_content"
+                        else:
+                            reason = None
+                            reference_kind = "Notes"
+                            note_source = target
+                        if reason:
+                            result["diagnostics"].append(
+                                {
+                                    "kind": reason,
+                                    "clip": node.get("name"),
+                                    "reference": reference_id,
+                                }
+                            )
                     notes = []
-                    for entry in _descendants(node, "Note"):
+                    for entry in _descendants(note_source, "Note"):
                         total_notes += 1
                         if total_notes > MAX_NOTES or len(notes) >= MAX_NOTES:
                             raise ValueError("Too many DAWproject notes in clip")
@@ -319,6 +356,14 @@ def read_dawproject(path: str) -> dict:
                                 "algorithm": entry.get("algorithm"),
                             }
                         )
+                    inline_notes = _child(node, "Notes")
+                    timeline_unit = (
+                        note_source.get("timeUnit")
+                        if reference_kind
+                        else inline_notes.get("timeUnit")
+                        if inline_notes is not None
+                        else None
+                    )
                     result["clips"].append(
                         {
                             "track_id": track,
@@ -326,13 +371,15 @@ def read_dawproject(path: str) -> dict:
                             "start": start,
                             "duration": length,
                             "time_unit": unit,
-                            "content_time_unit": node.get("contentTimeUnit") or unit,
+                            "content_time_unit": (
+                                node.get("contentTimeUnit") or timeline_unit or unit
+                            ),
                             "play_start": _number(
                                 node.get("playStart"), "Clip.playStart", default=0
                             ),
                             "loop_start": node.get("loopStart"),
                             "loop_end": node.get("loopEnd"),
-                            "reference": node.get("reference"),
+                            "reference": reference_id,
                             "notes": notes,
                             "audio": audio,
                             "nested_clips": [
@@ -352,6 +399,8 @@ def read_dawproject(path: str) -> dict:
                             },
                         }
                     )
+                    if reference_kind:
+                        result["clips"][-1]["reference_resolved_as"] = reference_kind
                     # Nested Clips can hold offset media/warps. Preserve the outer
                     # playback envelope rather than double-counting inner clips.
                     return

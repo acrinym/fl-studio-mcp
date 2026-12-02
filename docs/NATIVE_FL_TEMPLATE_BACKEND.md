@@ -60,7 +60,12 @@ zero-based native MIDI note channels. Clip playback windows are projected
 onto pattern-local FLP notes; the Playlist clip keeps its original arrangement
 start and duration. Loop playback repeats audible notes within the same
 pattern rather than duplicating Playlist clips. Source indices (including
-repeated indices for loops) remain in the fidelity receipt. The native
+repeated indices for loops) remain in the fidelity receipt. Simple alias
+clips whose `reference` resolves uniquely to an in-document `Notes` timeline
+are also written as separate native patterns at their own Playlist locations.
+Unresolved, ambiguous, conflicting, or non-Notes references are reported as
+unsupported rather than bound to an unrelated pattern. Reference targets with
+seconds-based note timing are not mapped as beat-time MIDI. The native
 source-to-FLP audit recomputes playback windows and validates every emitted
 note and Playlist placement from the original DAWproject.
 
@@ -80,8 +85,9 @@ The meter is patched only when the FL-authored scaffold contains exactly
 one numerator event (0x11) and one denominator event (0x12). No proprietary
 file reserialization or guessed event insertion occurs.
 
-NOT reconstructed: nested/referenced clips, source note sustain across
-clip or loop seams, nonzero MIDI channels, expression/release, embedded and
+NOT reconstructed: nested clips and non-Notes timeline references, source
+note sustain across clip or loop seams, nonzero MIDI channels,
+expression/release, embedded and
 external audio, warping or time-stretch, plugins/vendor preset state, mixer
 buses/sends, routing, automation curves, tempo ramps, Playlist hierarchy,
 other arrangement versions, and actual FL Studio app compatibility. Unsupported

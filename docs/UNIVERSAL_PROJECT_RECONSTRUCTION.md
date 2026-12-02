@@ -20,10 +20,12 @@ handoff for FL Studio, with explicit per-feature fidelity accounting.
   same destination volume, with cleanup on failure. Source bytes are rehashed
   before publication. It never creates/overwrites an FLP.
 * Embedded CLAP/VST or other vendor state remains opaque. Plugin substitutes,
-  audio stretch/warps, per-note expression, source clip instancing, routing,
+  audio stretch/warps, per-note expression, complex clip instancing, routing,
   note automation, and tempo ramps are **NOT rebuilt inside FL Studio**.
-  Nested note clips without a verified time mapping are counted but skipped,
-  never exported at unqualified tick positions.
+  Conservative native reconstruction supports unique `Notes` timeline aliases,
+  beat-time playback offsets and bounded loop repeats; nested/referenced
+  non-note timelines remain unconverted. Nested note clips without a verified
+  time mapping are counted but skipped, never exported at unqualified ticks.
 * MIDI clips are flattened per source track into positioned time events; effects
   and audio source files are retained in their original bytes, not recreated as
   an FL Studio mixer/Playlist project. Missing files and unsupported timing
@@ -54,7 +56,8 @@ DAWproject .dawproject (source unchanged; SHA-256 recorded)
   -> per-track Standard MIDI Files + SHA-256-verified original media/state
   -> source/file hashes, diagnostics and complete fidelity receipt
   -> MANUAL operator import into a fresh FL Studio project
-  -> future native read-back/semantic comparison (NOT implemented)
+  -> optional blank-template native FLP construction + offline source/FLP audit
+     (actual FL Studio application open/save/reopen NOT verified)
 ```
 
 **Source safety:** 2,048 members maximum; 512 MiB maximum declared uncompressed
