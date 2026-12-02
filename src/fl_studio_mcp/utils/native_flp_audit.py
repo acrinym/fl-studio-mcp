@@ -151,6 +151,8 @@ def audit_native_flp_bundle(output_dir: str, source_path: str) -> dict:
         "native_note_patterns": len(assigned),
         "native_playlist_clips": len(assigned),
         "native_mapped_notes": exported_notes,
+        "native_looped_note_clips": sum(x["clip"]["loop_start"] is not None for x in assigned),
+        "native_offset_note_clips": sum(x["clip"]["play_start"] != 0 for x in assigned),
         "native_mapped_source_tracks": len(slots),
         "native_static_tempo": 1,
         "native_time_signature_written": True,
@@ -190,7 +192,7 @@ def audit_native_flp_bundle(output_dir: str, source_path: str) -> dict:
     expected_status = (
         "approximated / lossy"
         if (
-            source_notes != exported_notes
+            skipped
             or quantized
             or source_expression_notes
             or graph["transport"]["tempo_automation"]

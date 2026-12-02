@@ -59,8 +59,11 @@ positioned MIDI, exact embedded assets, graph JSON and an explicit loss receipt.
 explicitly supplied **blank FL-authored .flp scaffold** and the optional
 MIT-licensed `flpkit==0.9.0` backend (Python 3.11+) to write a **new native .flp**
 with supported note patterns, Playlist placements, static tempo and actual
-native project-meter events. The output
-is re-read and structurally verified, including notes and clips. Existing source
+native project-meter events. Beat-time clip content with supported nonzero
+`playStart` and finite `loopStart`/`loopEnd` is now mapped into pattern-local
+notes, preserving played timing with loss receipts for notes spanning playback
+boundaries; unrepresentable native PPQ durations are rejected.
+The output is re-read and structurally verified, including notes and clips. Existing source
 and template files are untouched; FL Studio is never launched by these tools.
 **Native FLP creation is not proof that FL Studio opens/saves it**, and no
 plugins, audio clips, automation, routing or stretched samples are restored.

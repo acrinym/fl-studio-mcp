@@ -54,24 +54,38 @@ The source, template and user-installed FL Studio remain untouched.
 
 ## Fidelity limitations
 
-Currently reconstructable: beat-time non-looping note clips, zero-based
-MIDI note channel, per-clip native pattern mapping, Playlist placement,
-source key/velocity/length, one source note-bearing track per template
-channel, a single static tempo and the source's static project time signature. The meter is
-patched only when the FL-authored scaffold already contains exactly one
-FLP numerator event (0x11) and one denominator event (0x12). No proprietary
-file reserialization or guessed event insertion occurs. The source meter is
-independently reread during the source-to-FLP semantic audit. Native PPQ can
-quantize timing; it is
-reported.
+Currently reconstructable: beat-time note clips, including supported
+`playStart` offsets and finite `loopStart`/`loopEnd` repetitions, into
+zero-based native MIDI note channels. Clip playback windows are projected
+onto pattern-local FLP notes; the Playlist clip keeps its original arrangement
+start and duration. Loop playback repeats audible notes within the same
+pattern rather than duplicating Playlist clips. Source indices (including
+repeated indices for loops) remain in the fidelity receipt. The native
+source-to-FLP audit recomputes playback windows and validates every emitted
+note and Playlist placement from the original DAWproject.
 
-NOT reconstructed: nested/looped/referenced clips, playStart offsets,
-nonzero MIDI channels, expression/release, embedded and external audio,
-warping or time-stretch, plugins and vendor preset state, mixer buses/sends,
-routing, automation curves, tempo ramps, Playlist hierarchy, other arrangement
-versions, and actual FL Studio app compatibility. Unsupported source notes
-are counted and skipped explicitly, never emitted at invented positions.
-All unknown source metadata remains in the graph JSON.
+A source note that spans a clip entry/exit or loop seam is **not**
+retriggered or shortened speculatively; that occurrence is skipped with an
+explicit `note_crosses_playback_boundary` loss record. Notes outside played
+windows are also accounted for. Unpaired/invalid loop boundaries and
+excessively large expansions are rejected rather than hanging or silently
+truncating the conversion. The native PPQ must represent all emitted positive
+notes and clip windows with at least one tick, with no note spilling past its
+quantized playback window; otherwise creation fails without publishing a
+misleading output. Timing quantization that is representable is reported.
+
+One source note-bearing track maps to one empty template channel, with
+per-clip patterns, note key/velocity/length, static tempo and project meter.
+The meter is patched only when the FL-authored scaffold contains exactly
+one numerator event (0x11) and one denominator event (0x12). No proprietary
+file reserialization or guessed event insertion occurs.
+
+NOT reconstructed: nested/referenced clips, source note sustain across
+clip or loop seams, nonzero MIDI channels, expression/release, embedded and
+external audio, warping or time-stretch, plugins/vendor preset state, mixer
+buses/sends, routing, automation curves, tempo ramps, Playlist hierarchy,
+other arrangement versions, and actual FL Studio app compatibility. Unsupported
+source material remains in the graph JSON and is explicitly accounted for.
 
 ## Offline test fixture provenance
 
