@@ -195,3 +195,20 @@
 - **Verification:** On the locally modified feature branch, exact staged implementation run on Windows Python 3.12: **303 pytest cases passed**, Ruff lint clean and new module formatting clean. Added ten tests for true offset mapping, repeat/combined-offset loop mapping, boundary loss accounting, outside-window omission, invalid/missing loop endpoints, explosion limits, and zero-tick note/clip refusal. GitHub Windows/Linux exact-head qualification remains pending publication, as does actual FL Studio application open/save/reopen.
 - **Remaining limitation:** Nested/referenced clips, source note sustain crossing playback seams, audio stretch and audio clips, plugin state, mixer and automation remain unimplemented. Issue #14 remains open for nested and referenced clip behavior. No installed FL Studio or original user project was accessed.
 - **Prevention:** For every new clip semantic, derive audible source windows and independently verify native pattern/Playlist events against the original source; do not treat mere source metadata preservation as native playback reconstruction or an offline parser as native DAW acceptance.
+
+
+## 2026-12-02 — WSL Python 3.13 native MIDI dependency lacked ALSA development headers (PR #18)
+
+- **Symptom:** A fresh isolated WSL Python 3.13 environment failed installing declared `python-rtmidi==1.5.8` because its Meson source build could not find `alsa` in pkg-config; `libasound2-dev` was not installed. Initial local WSL suite therefore did NOT run.
+- **Root cause:** On the available WSL distribution the installed Python 3.13 resolved the native MIDI dependency to a source build, which requires ALSA development headers; the system-level installation command is explicitly blocked by Desktop Commander permissions, and must not be bypassed.
+- **Solution:** Reused an **already installed** uv-managed CPython 3.12.16 interpreter, created an isolated `/home/justin/.venvs/flstudio-mcp-ci-312` test environment and installed the complete declared project `.[dev,native-flp]` dependencies, including the matching supported prebuilt `python-rtmidi` wheel. No system packages, controls, global Python, source clone or existing project install were changed.
+- **Verification:** WSL exact source SHA `7b876ef7b407a9e8e73b72bd2d6873e805978723`: **303/303 pytest passed**, Ruff lint clean, four changed code/test files formatted, git diff check clean, process exit 0. Native Windows Python 3.12.14 previously passed 303/303 on that same SHA. This is genuine WSL validation, not a reused Windows receipt.
+- **Prevention:** For Linux native Python dependencies, use an already installed, wheel-supported Python matching the CI matrix and document missing external SDK headers rather than suppressing dependency failures or bypassing explicit machine command restrictions.
+
+## 2026-12-02 — GitHub Actions Universal Musical Project Engine workflow was manually disabled (PR #18)
+
+- **Symptom:** No GitHub Actions workflow runs appeared for ready-for-review PR #18 despite changes to `src/**` and `tests/**`, while GitHub status contexts for CodeRabbit/Devin existed.
+- **Root cause:** `gh workflow list --all` shows workflow ID `412853178` (`Universal Musical Project Engine`) as **`disabled_manually`**. It is NOT a green run; the reason and authority for the disabling decision were not established.
+- **Solution:** Respect the manual disable: **do not re-enable, replace or bypass the workflow** without Justin's authorization. This PR merely expands the existing workflow's future Ruff formatting file list to cover new `clip_playback.py` and `test_native_clip_playback.py`; triggers and enablement remain unchanged.
+- **Verification:** `gh run list` on the PR head returned no runs, while exact-head native Windows and local WSL full suites each passed 303/303. GitHub Actions remains **DISABLED / UNVERIFIED**, not equivalent to local validation.
+- **Prevention:** Investigate workflow enabled/disabled state before assuming a PR triggered remote CI, and preserve explicit STOP/resource-ownership controls.

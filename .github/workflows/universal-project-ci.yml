@@ -50,6 +50,8 @@ jobs:
         run: |
           python -m ruff format --check \
             src/fl_studio_mcp/utils/native_flp_meter.py \
+            src/fl_studio_mcp/utils/clip_playback.py \
             src/fl_studio_mcp/utils/native_flp_audit.py \
             src/fl_studio_mcp/utils/native_flp_template.py \
-            tests/test_native_flp_template.py
+            tests/test_native_flp_template.py \
+            tests/test_native_clip_playback.py
