@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from fl_studio_mcp.utils import clip_playback
 from fl_studio_mcp.utils.clip_playback import qualified_note_clips
 from fl_studio_mcp.utils.native_flp_audit import audit_native_flp_bundle
 from fl_studio_mcp.utils.native_flp_template import build_native_flp_from_template
@@ -117,6 +118,7 @@ def test_boundary_crossing_note_is_accounted_as_loss_not_retriggered(tmp_path):
 
 
 def test_missing_or_invalid_loop_window_refuses_native_output(tmp_path):
+    pytest.importorskip("flpkit")
     for attrs in ('loopStart="0"', 'loopStart="3" loopEnd="1"'):
         sample = tmp_path / ("case-" + str(len(list(tmp_path.glob("case-*")))))
         sample.mkdir()
@@ -133,6 +135,7 @@ def test_missing_or_invalid_loop_window_refuses_native_output(tmp_path):
 
 
 def test_loop_expansion_is_resource_bounded_and_does_not_publish(tmp_path):
+    pytest.importorskip("flpkit")
     source = _source(tmp_path, 'loopStart="0" loopEnd="1"', _note("0.5"))
     # This source would need many repeats, but the public writer refuses it.
     with zipfile.ZipFile(source, "w") as archive:
@@ -155,6 +158,7 @@ def test_loop_expansion_is_resource_bounded_and_does_not_publish(tmp_path):
 
 
 def test_native_ppq_refuses_source_notes_that_round_to_zero_ticks(tmp_path):
+    pytest.importorskip("flpkit")
     source = _source(tmp_path, "", _note("1.5", duration=0.00001))
     output = tmp_path / "no-native"
     with pytest.raises(ValueError, match="Native PPQ cannot represent positive note"):
@@ -190,6 +194,7 @@ def test_content_outside_nonlooping_playback_is_not_reconstructed(tmp_path):
 
 
 def test_native_ppq_refuses_positive_clip_that_rounds_to_zero(tmp_path):
+    pytest.importorskip("flpkit")
     source = _source(tmp_path, "", _note("0", duration=0.000001))
     # Reconstruct a very short clip, rather than fabricating zero-length Playlist data.
     with zipfile.ZipFile(source, "w") as archive:
@@ -207,3 +212,73 @@ def test_native_ppq_refuses_positive_clip_that_rounds_to_zero(tmp_path):
     with pytest.raises(ValueError, match="Native PPQ cannot represent positive clip"):
         build_native_flp_from_template(str(source), str(TEMPLATE), str(output))
     assert not output.exists()
+
+
+def _many_clips_graph(tmp_path, count, attrs, notes):
+    """Create independent source clip identities without loading the FLP backend."""
+    graph = read_dawproject(str(_source(tmp_path, attrs, notes)))
+    original = graph["clips"][0]
+    graph["clips"] = [{**original, "name": f"clip-{i}"} for i in range(count)]
+    return graph
+
+
+def test_call_wide_scan_budget_cannot_be_evaded_by_multiple_clips(tmp_path, monkeypatch):
+    graph = _many_clips_graph(tmp_path, 3, "", _note("0.5", key=60) + _note("1.0", key=61))
+    monkeypatch.setattr(clip_playback, "MAX_NOTE_WINDOW_CHECKS", 4)
+    with pytest.raises(ValueError, match="call-wide scan budget exceeded"):
+        qualified_note_clips(graph)
+
+
+def test_call_wide_emitted_note_budget_prevents_cross_clip_retention(tmp_path, monkeypatch):
+    graph = _many_clips_graph(tmp_path, 3, 'loopStart="0" loopEnd="4"', _note("0.5"))
+    monkeypatch.setattr(clip_playback, "MAX_EXPANDED_NOTES", 4)
+    with pytest.raises(ValueError, match="call-wide mapped-note budget exceeded"):
+        qualified_note_clips(graph)
+
+
+def test_call_wide_loss_budget_includes_skipped_notes(tmp_path, monkeypatch):
+    graph = _many_clips_graph(tmp_path, 3, "", _note("99", key=60))
+    monkeypatch.setattr(clip_playback, "MAX_SKIPPED_OCCURRENCES", 2)
+    with pytest.raises(ValueError, match="call-wide loss budget exceeded"):
+        qualified_note_clips(graph)
+
+
+@pytest.mark.parametrize(
+    ("clip_attrs", "reason"),
+    [
+        ('loopStart="0"', "incomplete_loop_boundary"),
+        ('loopStart="4" loopEnd="1"', "invalid_loop_boundary"),
+    ],
+)
+def test_pure_invalid_loop_refusal_does_not_require_flpkit(tmp_path, clip_attrs, reason):
+    graph = read_dawproject(str(_source(tmp_path, clip_attrs, _note("0.5"))))
+    mapped, skipped = qualified_note_clips(graph)
+    assert mapped == []
+    assert skipped[0]["reasons"] == [reason]
+
+
+def test_pure_loop_window_cap_does_not_require_native_backend(tmp_path, monkeypatch):
+    graph = read_dawproject(str(_source(tmp_path, 'loopStart="0" loopEnd="1"', _note("0.5"))))
+    monkeypatch.setattr(clip_playback, "MAX_PLAYBACK_WINDOWS", 2)
+    mapped, skipped = qualified_note_clips(graph)
+    assert mapped == []
+    assert skipped[0]["reasons"] == ["loop_expansion_limit_exceeded"]
+
+
+def test_native_writer_refuses_call_wide_note_budget_before_output(tmp_path, monkeypatch):
+    pytest.importorskip("flpkit")
+    source = _source(tmp_path, 'loopStart="0" loopEnd="4"', _note("0.5", duration=0.25))
+    monkeypatch.setattr(clip_playback, "MAX_EXPANDED_NOTES", 1)
+    destination = tmp_path / "not-created"
+    with pytest.raises(ValueError, match="call-wide mapped-note budget exceeded"):
+        build_native_flp_from_template(str(source), str(TEMPLATE), str(destination))
+    assert not destination.exists()
+
+
+def test_skipped_clip_counts_every_source_note_against_global_loss_budget(tmp_path, monkeypatch):
+    graph = read_dawproject(
+        str(_source(tmp_path, 'reference="unresolved"', _note("0.5") + _note("1.5") + _note("2.5")))
+    )
+    monkeypatch.setattr(clip_playback, "MAX_SKIPPED_OCCURRENCES", 2)
+    with pytest.raises(ValueError, match="call-wide loss budget exceeded"):
+        qualified_note_clips(graph)

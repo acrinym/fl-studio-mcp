@@ -12,6 +12,7 @@ import math
 MAX_PLAYBACK_WINDOWS = 4096
 MAX_NOTE_WINDOW_CHECKS = 262_144
 MAX_EXPANDED_NOTES = 65_536
+MAX_SKIPPED_OCCURRENCES = 65_536
 TOLERANCE = 1e-9
 
 
@@ -67,15 +68,27 @@ def _playback_windows(clip: dict) -> tuple[list[tuple[float, float, float]], str
 
 
 def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
-    """Map eligible note clips to played FLP pattern notes, with source indices.
+    """Map eligible note clips to bounded, played FLP pattern events.
 
-    One source clip still occupies one Playlist pattern. Its content events may
-    be unrolled into many pattern notes when the source loops. Original clip
-    and note provenance is retained for source-based receipt verification.
+    Every expansion check, emitted note and skipped source occurrence counts
+    toward a call-wide budget. A large project cannot bypass the budget by dividing
+    its playback windows into many individually permissible clips.
     """
     supported: list[dict] = []
     skipped: list[dict] = []
     track_ids = {track["id"] for track in graph["tracks"]}
+    total_window_checks = 0
+    total_emitted_notes = 0
+    total_skipped_occurrences = 0
+
+    def append_skip(record: dict) -> None:
+        nonlocal total_skipped_occurrences
+        occurrences = record["source_notes"]
+        if total_skipped_occurrences + occurrences > MAX_SKIPPED_OCCURRENCES:
+            raise ValueError("Native clip playback call-wide loss budget exceeded")
+        skipped.append(record)
+        total_skipped_occurrences += occurrences
+
     for clip_index, clip in enumerate(graph["clips"]):
         if not clip["notes"]:
             continue
@@ -91,7 +104,7 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
         if clip["track_id"] not in track_ids:
             reasons.append("orphan_clip_track")
         if reasons:
-            skipped.append(
+            append_skip(
                 {
                     "track_id": clip["track_id"],
                     "clip": clip["name"],
@@ -103,15 +116,18 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
 
         windows, error = _playback_windows(clip)
         if error:
-            skipped.append(_skip(clip, len(clip["notes"]), error))
+            append_skip(_skip(clip, len(clip["notes"]), error))
             continue
-        if len(windows) * len(clip["notes"]) > MAX_NOTE_WINDOW_CHECKS:
-            skipped.append(_skip(clip, len(clip["notes"]), "note_expansion_limit_exceeded"))
+        checks = len(windows) * len(clip["notes"])
+        if checks > MAX_NOTE_WINDOW_CHECKS:
+            append_skip(_skip(clip, len(clip["notes"]), "note_expansion_limit_exceeded"))
             continue
+        if total_window_checks + checks > MAX_NOTE_WINDOW_CHECKS:
+            raise ValueError("Native clip playback call-wide scan budget exceeded")
+        total_window_checks += checks
 
         notes = []
         indices = []
-        note_skips = []
         for note_index, note in enumerate(clip["notes"]):
             if (
                 note["channel"] != 0
@@ -121,7 +137,7 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
                 or note["time"] < 0
                 or note["duration"] <= 0
             ):
-                note_skips.append(
+                append_skip(
                     _skip(clip, 1, "note_requires_unmapped_semantics", note_index=note_index)
                 )
                 continue
@@ -133,29 +149,25 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
                     continue
                 encountered = True
                 if note_start < begin - TOLERANCE or note_end > end + TOLERANCE:
-                    note_skips.append(
+                    append_skip(
                         _skip(clip, 1, "note_crosses_playback_boundary", note_index=note_index)
                     )
                     continue
-                mapped = dict(note)
-                mapped["time"] = out_start + max(0.0, note_start - begin)
-                if mapped["time"] + mapped["duration"] > clip["duration"] + TOLERANCE:
-                    note_skips.append(
+                mapped_time = out_start + max(0.0, note_start - begin)
+                if mapped_time + note["duration"] > clip["duration"] + TOLERANCE:
+                    append_skip(
                         _skip(clip, 1, "note_exceeds_playback_window", note_index=note_index)
                     )
                     continue
+                if total_emitted_notes >= MAX_EXPANDED_NOTES:
+                    raise ValueError("Native clip playback call-wide mapped-note budget exceeded")
+                mapped = dict(note)
+                mapped["time"] = mapped_time
                 notes.append(mapped)
                 indices.append(note_index)
-                if len(notes) > MAX_EXPANDED_NOTES:
-                    notes = []
-                    indices = []
-                    note_skips = [_skip(clip, len(clip["notes"]), "note_expansion_limit_exceeded")]
-                    break
-            if note_skips and note_skips[-1]["reasons"] == ["note_expansion_limit_exceeded"]:
-                break
+                total_emitted_notes += 1
             if not encountered:
-                note_skips.append(_skip(clip, 1, "outside_playback_window", note_index=note_index))
-        skipped.extend(note_skips)
+                append_skip(_skip(clip, 1, "outside_playback_window", note_index=note_index))
         if notes:
             supported.append(
                 {
