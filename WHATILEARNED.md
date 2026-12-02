@@ -212,3 +212,24 @@
 - **Solution:** Respect the manual disable: **do not re-enable, replace or bypass the workflow** without Justin's authorization. This PR merely expands the existing workflow's future Ruff formatting file list to cover new `clip_playback.py` and `test_native_clip_playback.py`; triggers and enablement remain unchanged.
 - **Verification:** `gh run list` on the PR head returned no runs, while exact-head native Windows and local WSL full suites each passed 303/303. GitHub Actions remains **DISABLED / UNVERIFIED**, not equivalent to local validation.
 - **Prevention:** Investigate workflow enabled/disabled state before assuming a PR triggered remote CI, and preserve explicit STOP/resource-ownership controls.
+
+
+## 2026-12-02 — PR #18 CodeRabbit major: clip expansion could exhaust memory across clips
+
+- **Issue/PR:** #14, PR #18; CodeRabbit inline thread `PRRT_kwDOVW6CJs6-4zVz`.
+- **Symptom:** Thousands of individually acceptable clips could each expand notes up to the per-clip ceiling, retaining millions of note dictionaries before the FLP builder checked template capacity.
+- **Root cause:** `MAX_NOTE_WINDOW_CHECKS` and `MAX_EXPANDED_NOTES` were scoped to each source clip, not the entire `qualified_note_clips` call. Skipped note occurrences also had no aggregate retention budget.
+- **Solution:** The same shared playback mapper used by construction and independent audit now counts expansion scan work and retained native notes across **all** source clips. Each candidate clip pays its window×note scan cost before expansion; every native note checks the call-wide note ceiling before allocating its copied dictionary; all skipped source occurrences, including multiple notes grouped into one rejected clip, consume a call-wide occurrence budget. Overflow raises an explicit `ValueError` rather than silently truncating or publishing partial native output. The existing per-clip invalid/too-large window behavior remains explicit.
+- **Files:** `src/fl_studio_mcp/utils/clip_playback.py`; `tests/test_native_clip_playback.py`. Published source/test correction commit `2538f6e6375789df2d5ebf7a2661bbad4106868b`.
+- **Verification:** Local Windows Python 3.12 full **311/311 PASS**, WSL Python 3.12 native full **311/311 PASS**, and WSL Python 3.10 core full **280 passed/31 optional-backend skips**, Ruff lint + updated file formatting passed. Dedicated pure-source regression tests cover cross-clip scan, mapped-event, individual loss and grouped rejected-clip occurrence budgets; native writer regression verifies refusal before output creation. Actual FL Studio GUI is not qualified.
+- **Prevention:** Expansion budgets must be tied to the *whole conversion operation*, not a repeated source element; gate allocation before retaining each copy and test multi-clip adversarial source inputs, not only single-clip cases.
+
+## 2026-12-02 — PR #18 CodeRabbit major: optional native backend tests broke core installs
+
+- **Issue/PR:** #14, PR #18; CodeRabbit inline thread `PRRT_kwDOVW6CJs6-4zWB`.
+- **Symptom:** Four native-writer refusal tests called `build_native_flp_from_template` without checking for the optional `flpkit` dependency; core-only installations raised `RuntimeError` instead of the expected rejection `ValueError`.
+- **Root cause:** The initial feature tests guarded only the common `_export` helper; direct native writer calls bypassed `pytest.importorskip('flpkit')`.
+- **Solution:** All four native-writer refusal tests now use `pytest.importorskip('flpkit')`. Added backend-free pure-mapping tests for invalid/missing loop boundaries and playback window cap so core installations still verify those validations; cumulative expansion budgets are also exercised directly without importing flpkit.
+- **Files:** `tests/test_native_clip_playback.py`. Published source/test correction commit `2538f6e6375789df2d5ebf7a2661bbad4106868b`.
+- **Verification:** Fresh isolated Python 3.10.22 WSL core environment installed declared `.[dev]` dependencies **without flpkit**, and the full suite passed **280**, with **31 explicit optional skips**. Full native-backend suites on Windows/WSL 3.12 both passed **311/311**, demonstrating no lost native coverage. Ruff lint + formatter passed. No unapproved system package installation or CI workflow re-enablement.
+- **Prevention:** Backend-only tests must guard optional imports at each direct call site; pair tests of the native writer with backend-independent pure-source validation tests that continue running on the supported core matrix.
