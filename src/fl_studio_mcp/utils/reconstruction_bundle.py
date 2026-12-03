@@ -62,9 +62,21 @@ def _events_for_track(graph: dict, track_id: str) -> tuple[list, dict]:
             skipped.append({"reason": "clip_reference_not_resolved", "clip": clip["name"]})
             continue
         if clip["nested_clips"]:
-            # Nested clip offsets and play windows are not yet translated;
-            # exporting their descendant notes at the outer start is false fidelity.
+            # Nested clips are supported only by the separate native FLP mapper.
+            # This original import MIDI timeline has not adopted those transforms.
             skipped.append({"reason": "nested_clip_timing_not_resolved", "clip": clip["name"]})
+            continue
+        controls = clip.get("fade", {})
+        if controls.get("enable") not in (None, "true", "1"):
+            skipped.append({"reason": "disabled_source_clip", "clip": clip["name"]})
+            continue
+        if controls.get("playStop") is not None:
+            skipped.append({"reason": "unsupported_play_stop", "clip": clip["name"]})
+            continue
+        if any(
+            controls.get(name) is not None for name in ("fadeTimeUnit", "fadeInTime", "fadeOutTime")
+        ):
+            skipped.append({"reason": "unsupported_clip_fade", "clip": clip["name"]})
             continue
         for note in clip["notes"]:
             start = clip["start"] + note["time"] - clip["play_start"]

@@ -1,4 +1,8 @@
-"""Window/focus tools: caption parsing and input validation (no FL Studio needed)."""
+"""Dispatch contracts ONLY: these fakes do not prove FL Studio UI behavior.
+
+Live window focus, channel targeting, and persistence must be observed through
+the actual FL Studio controller. No mocked reply qualifies as application QA.
+"""
 
 from __future__ import annotations
 
@@ -28,8 +32,8 @@ class FakeConnection:
         if action == "pianoroll.open":
             return {
                 "success": True,
-                "focused": True,
-                "focused_caption": "Piano roll -",
+                "focused": False,
+                "focused_caption": "",
                 "channel": {"index": params.get("index"), "name": "808 Sub"},
             }
         return {"success": True}
@@ -46,17 +50,18 @@ def env(monkeypatch):
     return mcp.tools, conn
 
 
-def test_open_piano_roll_reports_target_channel(env):
+def test_piano_roll_dispatch_preserves_unfocused_backend_reply(env):
     tools, conn = env
 
     result = tools["fl_open_piano_roll"](4)
 
     assert conn.sent == [("pianoroll.open", {"index": 4})]
     assert result["channel"] == {"index": 4, "name": "808 Sub"}
-    assert result["focused"] is True
+    assert result["focused"] is False
+    assert result["success"] is True  # Fake backend transport success is NOT UI focus.
 
 
-def test_open_piano_roll_without_channel_keeps_target(env):
+def test_piano_roll_dispatch_without_channel_omits_target_override(env):
     tools, conn = env
 
     tools["fl_open_piano_roll"]()

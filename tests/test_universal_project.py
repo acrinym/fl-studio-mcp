@@ -426,3 +426,35 @@ def test_external_dawproject_resource_is_not_read_from_host(tmp_path, external_f
     receipt = json.loads((output / "fidelity_receipt.json").read_text(encoding="utf-8"))
     assert receipt["features"]["external_resources"]["count"] == 1
     assert receipt["features"]["external_resources"]["status"] == "unavailable/missing"
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected_reason"),
+    [
+        ('enable="false"', "disabled_source_clip"),
+        ('playStop="2"', "unsupported_play_stop"),
+        ('fadeInTime="1"', "unsupported_clip_fade"),
+    ],
+)
+def test_midi_bundle_does_not_synthesize_disabled_or_unsupported_clip_controls(
+    tmp_path, attributes, expected_reason
+):
+    xml = PROJECT_XML.replace(
+        'playStart="0" name="Bass Intro"',
+        f'playStart="0" {attributes} name="Bass Intro"',
+    )
+    source = source_zip(tmp_path / "controlled.dawproject", xml=xml)
+    original = source.read_bytes()
+    output = tmp_path / "safe-controlled-bundle"
+    result = build_dawproject_bundle(str(source), str(output))
+    assert source.read_bytes() == original
+    assert result["source_notes"] == 3
+    assert result["exported_notes"] == 1
+    receipt = json.loads((output / "fidelity_receipt.json").read_text(encoding="utf-8"))
+    assert receipt["features"]["notes"]["status"] == "approximated / lossy"
+    assert any(
+        item["reason"] == expected_reason and item["clip"] == "Bass Intro"
+        for item in receipt["features"]["notes"]["skipped"]
+    )
+    midi = mido.MidiFile(output / "midi" / "track-0000.mid")
+    assert [note.note for note in midi.tracks[0] if note.type == "note_on"] == [60]

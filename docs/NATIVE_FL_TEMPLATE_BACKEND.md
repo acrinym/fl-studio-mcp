@@ -54,24 +54,62 @@ The source, template and user-installed FL Studio remain untouched.
 
 ## Fidelity limitations
 
-Currently reconstructable: beat-time non-looping note clips, zero-based
-MIDI note channel, per-clip native pattern mapping, Playlist placement,
-source key/velocity/length, one source note-bearing track per template
-channel, a single static tempo and the source's static project time signature. The meter is
-patched only when the FL-authored scaffold already contains exactly one
-FLP numerator event (0x11) and one denominator event (0x12). No proprietary
-file reserialization or guessed event insertion occurs. The source meter is
-independently reread during the source-to-FLP semantic audit. Native PPQ can
-quantize timing; it is
-reported.
+Currently reconstructable: beat-time note clips, including supported
+`playStart` offsets and finite `loopStart`/`loopEnd` repetitions, into
+zero-based native MIDI note channels. Clip playback windows are projected
+onto pattern-local FLP notes; the Playlist clip keeps its original arrangement
+start and duration. Loop playback repeats audible notes within the same
+pattern rather than duplicating Playlist clips. Source indices (including
+repeated indices for loops) remain in the fidelity receipt. Simple alias
+clips whose `reference` resolves uniquely to an in-document `Notes` timeline
+are also written as separate native patterns at their own Playlist locations.
+Unresolved, ambiguous, conflicting, or non-Notes references are reported as
+unsupported rather than bound to an unrelated pattern. Reference targets with
+seconds-based note timing are not mapped as beat-time MIDI.
 
-NOT reconstructed: nested/looped/referenced clips, playStart offsets,
-nonzero MIDI channels, expression/release, embedded and external audio,
-warping or time-stretch, plugins and vendor preset state, mixer buses/sends,
-routing, automation curves, tempo ramps, Playlist hierarchy, other arrangement
-versions, and actual FL Studio app compatibility. Unsupported source notes
-are counted and skipped explicitly, never emitted at invented positions.
-All unknown source metadata remains in the graph JSON.
+A supported **bounded recursively nested MIDI timeline** is an outer
+beat-time `Clip` containing `Clips` with up to four nested child `Clip`
+levels that ultimately own direct `Notes` timelines. The original source
+note IDs, ordered child timing transforms, playback starts and bounded loop
+windows are preserved. Each level projects notes into its parent's content
+timeline, then the outer clip determines audible output. A note crossing
+any child's playback seam is skipped with
+`nested_note_crosses_playback_boundary` rather than assigned fictitious
+sustain; any final outer seam also remains lossy. Disabled or playStop-
+truncated outer clips are explicitly rejected, and unsupported child control
+semantics, deeper nesting, audio, non-beat time units or mixed content receive
+no fabricated native mapping. Every intermediate and final note copy and
+playback window scan shares the same operation-wide bounded budget.
+The receipt records qualified nested envelopes, and the independent source-
+to-FLP audit recomputes the mapping and validates every native note and
+Playlist placement. These nested note transforms belong to the **optional
+native template backend**. The separate generic MIDI import bundle still
+reports nested and repeated clips as unsupported rather than inventing a
+different playable timeline.
+
+A source note that spans a clip entry/exit or loop seam is **not**
+retriggered or shortened speculatively; that occurrence is skipped with an
+explicit `note_crosses_playback_boundary` loss record. Notes outside played
+windows are also accounted for. Unpaired/invalid loop boundaries and
+excessively large expansions are rejected rather than hanging or silently
+truncating the conversion. The native PPQ must represent all emitted positive
+notes and clip windows with at least one tick, with no note spilling past its
+quantized playback window; otherwise creation fails without publishing a
+misleading output. Timing quantization that is representable is reported.
+
+One source note-bearing track maps to one empty template channel, with
+per-clip patterns, note key/velocity/length, static tempo and project meter.
+The meter is patched only when the FL-authored scaffold contains exactly
+one numerator event (0x11) and one denominator event (0x12). No proprietary
+file reserialization or guessed event insertion occurs.
+
+NOT reconstructed: deeper/mixed nested Clips or non-Notes timeline references,
+source note sustain across child or parent clip/loop seams, nonzero MIDI
+channels, expression/release, embedded and external audio, warping or
+time-stretch, plugins/vendor preset state, mixer
+buses/sends, routing, automation curves, tempo ramps, Playlist hierarchy,
+other arrangement versions, and actual FL Studio app compatibility. Unsupported
+source material remains in the graph JSON and is explicitly accounted for.
 
 ## Offline test fixture provenance
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -155,14 +156,15 @@ class MIDIConnection:
 
         env_port = os.environ.get("FL_STUDIO_MCP_MIDI_PORT")
         if env_port:
-            matches = [p for p in output_ports if p == env_port or env_port in p]
-            target_port = matches[0] if matches else None
-            if target_port is None:
+            exact = [p for p in output_ports if p == env_port]
+            matches = exact or [p for p in output_ports if env_port in p]
+            if len(matches) != 1:
                 self._error = (
-                    f"FL_STUDIO_MCP_MIDI_PORT ({env_port!r}) matches none of "
-                    f"the available ports: {output_ports}"
+                    f"FL_STUDIO_MCP_MIDI_PORT ({env_port!r}) must identify exactly "
+                    f"one MIDI port; matched {matches!r}. Available: {output_ports!r}"
                 )
                 return False
+            target_port = matches[0]
         elif system == "Linux":
             # FL Studio under Wine: the persistent kernel "Midi Through" ALSA
             # port is the reliable Linux->Wine bridge (verified with a
@@ -177,31 +179,44 @@ class MIDIConnection:
                 )
                 return False
         else:
-            # Look for IAC Driver (Mac) or other virtual MIDI ports
-            target_port = None
-            for port_name in output_ports:
-                # Prefer IAC Driver on Mac
-                if "IAC" in port_name:
-                    target_port = port_name
-                    break
-                # Also accept loopMIDI on Windows or any port with "FL" in name
-                if "loopMIDI" in port_name or "FL" in port_name.upper():
-                    target_port = port_name
-                    break
+            # Never send controller triggers to an arbitrary MIDI instrument.
+            # Named virtual ports are candidates only; the FL Studio script
+            # must still echo a fresh challenge before we report connected.
+            candidates = [
+                p
+                for p in output_ports
+                if "flstudiomcp" in p.lower()
+                or (system == "Windows" and "loopmidi" in p.lower())
+                or (system == "Darwin" and "iac driver" in p.lower())
+            ]
+            if len(candidates) != 1:
+                self._error = (
+                    "No unambiguous FL Studio MCP virtual MIDI port. "
+                    "Create one (such as FLStudioMCP in loopMIDI), or set "
+                    "FL_STUDIO_MCP_MIDI_PORT to its unique name. "
+                    f"Candidates: {candidates!r}; available: {output_ports!r}"
+                )
+                return False
+            target_port = candidates[0]
 
-            # If no specific port found, use the first available
-            if target_port is None:
-                target_port = output_ports[0]
-
-        try:
-            self._port = mido.open_output(target_port)
-            self._port_name = target_port
-            self._connected = True
-            self._error = None
-            return True
-        except Exception as e:
-            self._error = f"Failed to open MIDI port '{target_port}': {e}"
-            return False
+        with self._command_lock:
+            try:
+                self._port = mido.open_output(target_port)
+                self._port_name = target_port
+                # An opened MIDI port is NOT a responding FL Studio instance.
+                self._connected = False
+                verified, reason = self._challenge_locked()
+                if not verified:
+                    self._disconnect_locked()
+                    self._error = f"FL Studio controller not verified on {target_port!r}: {reason}"
+                    return False
+                self._connected = True
+                self._error = None
+                return True
+            except Exception as exc:
+                self._disconnect_locked()
+                self._error = f"FL Studio MIDI connection failed on {target_port!r}: {exc}"
+                return False
 
     def disconnect(self) -> None:
         """Close the MIDI port without racing an in-flight transaction."""
@@ -218,11 +233,34 @@ class MIDIConnection:
         self._connected = False
         self._port_name = None
 
+    def _challenge_locked(self) -> tuple[bool, str]:
+        """Require FL-side controller proof, not a MIDI-port-open status flag."""
+        nonce = secrets.token_hex(16)
+        reply = self._send_command_locked(
+            "mcp.ping", {"nonce": nonce}, timeout=2.0, require_connected=False
+        )
+        if reply.get("success") is True and reply.get("pong") == nonce:
+            return True, ""
+        return False, str(reply.get("error") or "missing matching MCP challenge response")
+
+    def verify_live(self) -> bool:
+        """Probe the actual FL controller on every explicit connection-status query."""
+        with self._command_lock:
+            if not self.is_connected:
+                return self.connect()
+            verified, reason = self._challenge_locked()
+            if not verified:
+                port = self._port_name
+                self._disconnect_locked()
+                self._error = f"FL Studio controller stopped responding on {port!r}: {reason}"
+                return False
+            self._error = None
+            return True
+
     def ensure_connected(self) -> None:
-        """Ensure connection to FL Studio is active. Raises RuntimeError if not."""
-        if not self.is_connected:
-            if not self.connect():
-                raise RuntimeError(self._error or "Failed to connect to FL Studio via MIDI")
+        """Require an FL Studio controller response before permitting commands."""
+        if not self.is_connected and not self.connect():
+            raise RuntimeError(self._error or "Failed to verify FL Studio controller")
 
     def send_command(
         self,
@@ -247,10 +285,16 @@ class MIDIConnection:
             return self._send_command_locked(action, params, timeout)
 
     def _send_command_locked(
-        self, action: str, params: dict[str, Any] | None, timeout: float
+        self,
+        action: str,
+        params: dict[str, Any] | None,
+        timeout: float,
+        *,
+        require_connected: bool = True,
     ) -> dict[str, Any]:
-        """Perform the full request/response transaction under one lock."""
-        self.ensure_connected()
+        """Perform one transaction; handshake avoids recursively reconnecting."""
+        if require_connected:
+            self.ensure_connected()
 
         # Prepare command
         command = {

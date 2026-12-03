@@ -59,12 +59,24 @@ positioned MIDI, exact embedded assets, graph JSON and an explicit loss receipt.
 explicitly supplied **blank FL-authored .flp scaffold** and the optional
 MIT-licensed `flpkit==0.9.0` backend (Python 3.11+) to write a **new native .flp**
 with supported note patterns, Playlist placements, static tempo and actual
-native project-meter events. The output
-is re-read and structurally verified, including notes and clips. Existing source
+native project-meter events. Beat-time clip content with supported nonzero
+`playStart` and finite `loopStart`/`loopEnd` is now mapped into pattern-local
+notes. Linked MIDI clips that reference a uniquely identified DAWproject
+`Notes` timeline also become separate native patterns. A conservative
+nested `Clips` timeline, limited to four child levels of direct
+`Clip` → `Notes` leaves, can now be flattened into the parent's actual
+native pattern, including every level's playback offsets and finite loops.
+Deeper nesting, mixed audio, and non-Notes content remain unsupported. Missing, ambiguous, or unsupported references remain explicit
+losses. Notes spanning playback boundaries are accounted for, and
+unrepresentable native PPQ durations are rejected.
+The output is re-read and structurally verified, including notes and clips. Existing source
 and template files are untouched; FL Studio is never launched by these tools.
 **Native FLP creation is not proof that FL Studio opens/saves it**, and no
 plugins, audio clips, automation, routing or stretched samples are restored.
 The detailed native fidelity receipt keeps the incomplete state explicit.
+The separate portable MIDI bundle has a narrower time-mapping contract: it
+still marks looped, nested and referenced clips as unsupported, and will not
+emit notes from disabled, playStop-truncated or faded clips as if they played.
 `fl_audit_native_reconstruction(output_dir, source_path)` independently
 reparses the original DAWproject and generated native FLP, compares source/FLP
 note and Playlist mappings (including velocity and duplicate counts), checks
@@ -202,8 +214,13 @@ pip install -e .
 #### Windows (loopMIDI)
 
 1. Download and install [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
-2. Create a virtual port (any name works)
-3. Keep loopMIDI running while using FL Studio
+2. Create a virtual port named **FLStudioMCP** (recommended). For a
+   differently named port, set `FL_STUDIO_MCP_MIDI_PORT` to that exact
+   output-port name in the MCP server's environment.
+3. Keep loopMIDI running while using FL Studio. The server will **not**
+   fall back to your first available MIDI instrument: it must receive a fresh,
+   matching read-only challenge reply from the installed FL Studio MCP controller
+   before calling the application connected.
 
 #### Linux (nothing to install)
 
@@ -618,7 +635,12 @@ are.
 1. Ensure FL Studio is running
 2. Check that the FLStudioMCP controller is enabled in MIDI Settings
 3. On Mac, verify IAC Driver is enabled in Audio MIDI Setup
-4. On Windows, verify loopMIDI is running
+4. On Windows, verify loopMIDI is running, with an unambiguous named virtual
+   cable (prefer **FLStudioMCP**), or explicitly set `FL_STUDIO_MCP_MIDI_PORT`.
+   **Re-copy the current** `fl_controller/device_FLStudioMCP.py` into
+   FL Studio's Hardware/FLStudioMCP controller directory: the server now
+   requires a fresh controller-supported `mcp.ping` challenge. A MIDI port
+   opening alone is not evidence that FL Studio is responding.
 5. On Linux/Wine, run `aconnect -l` - while FL Studio is running, "Midi Through Port-0" should show a connection to the Wine MIDI client
 6. Restart FL Studio after enabling the controller
 

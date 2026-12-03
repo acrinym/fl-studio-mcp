@@ -20,14 +20,22 @@ handoff for FL Studio, with explicit per-feature fidelity accounting.
   same destination volume, with cleanup on failure. Source bytes are rehashed
   before publication. It never creates/overwrites an FLP.
 * Embedded CLAP/VST or other vendor state remains opaque. Plugin substitutes,
-  audio stretch/warps, per-note expression, source clip instancing, routing,
+  audio stretch/warps, per-note expression, complex clip instancing, routing,
   note automation, and tempo ramps are **NOT rebuilt inside FL Studio**.
-  Nested note clips without a verified time mapping are counted but skipped,
-  never exported at unqualified tick positions.
-* MIDI clips are flattened per source track into positioned time events; effects
-  and audio source files are retained in their original bytes, not recreated as
-  an FL Studio mixer/Playlist project. Missing files and unsupported timing
-  cause explicit diagnostics/skips; they are not faked as a successful import.
+  Conservative native reconstruction supports unique `Notes` timeline aliases,
+  beat-time playback offsets, bounded loop repeats and up to four levels of
+  direct Notes-bearing child `Clips` timelines, each with explicit local-to-
+  parent playback transforms. Nested audio, mixed content, disabled/truncated
+  clips, and deeper/non-Notes timeline references remain unconverted; unknown
+  timings are accounted for rather than exported at invented ticks.
+* **Generic MIDI bundles are not equivalent to native template exports.**
+  Simple MIDI clips are flattened per source track into positioned events,
+  but nested, looped and referenced source clips are explicitly excluded from
+  the generic MIDI timeline until those playback transformations are implemented
+  there too. Disabled, truncated and faded source clips are similarly not
+  fabricated. Effects and audio source files retain their original bytes,
+  not a recreated FL Studio mixer/Playlist. Missing files and unsupported
+  timing produce explicit diagnostics/skips rather than invented imports.
 * An independent optional **native FLP template backend** now exists:
   `fl_build_native_flp_from_template` writes note patterns, Playlist placements
   and static tempo into a **new copy** of a deliberately blank FL-authored FLP.
@@ -54,7 +62,8 @@ DAWproject .dawproject (source unchanged; SHA-256 recorded)
   -> per-track Standard MIDI Files + SHA-256-verified original media/state
   -> source/file hashes, diagnostics and complete fidelity receipt
   -> MANUAL operator import into a fresh FL Studio project
-  -> future native read-back/semantic comparison (NOT implemented)
+  -> optional blank-template native FLP construction + offline source/FLP audit
+     (actual FL Studio application open/save/reopen NOT verified)
 ```
 
 **Source safety:** 2,048 members maximum; 512 MiB maximum declared uncompressed

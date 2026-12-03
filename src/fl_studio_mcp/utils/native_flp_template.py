@@ -16,6 +16,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from fl_studio_mcp.utils.clip_playback import qualified_note_clips as _note_clips
 from fl_studio_mcp.utils.native_flp_meter import read_native_meter, set_native_meter
 from fl_studio_mcp.utils.universal_project import read_dawproject
 
@@ -34,7 +35,7 @@ def _sha(path: Path) -> str:
 
 def _source_feature_inventory(graph: dict) -> dict:
     """Account for native-app semantics we cannot reconstruct, not only notes."""
-    return {
+    inventory = {
         "source_tracks": len(graph["tracks"]),
         "source_static_time_signature": graph["transport"]["signature"],
         "source_clips": len(graph["clips"]),
@@ -54,71 +55,23 @@ def _source_feature_inventory(graph: dict) -> dict:
             d["kind"] == "external_resource_not_read" for d in graph["diagnostics"]
         ),
     }
-
-
-def _note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
-    """Select reconstructable note clips without misrepresenting timing."""
-    supported: list[dict] = []
-    skipped: list[dict] = []
-    for clip_index, clip in enumerate(graph["clips"]):
-        if not clip["notes"]:
-            continue
-        errors = []
-        if clip["time_unit"] != "beats" or clip["content_time_unit"] != "beats":
-            errors.append("unsupported_time_unit")
-        if clip["loop_start"] is not None or clip["loop_end"] is not None:
-            errors.append("loop_expansion_not_verified")
-        if clip["reference"] is not None:
-            errors.append("clip_reference_not_resolved")
-        if clip["nested_clips"]:
-            errors.append("nested_clip_timing_not_resolved")
-        if clip["play_start"] != 0:
-            errors.append("nonzero_play_start_not_reconstructed")
-        if clip["start"] < 0 or clip["duration"] <= 0:
-            errors.append("invalid_clip_window")
-        if not any(t["id"] == clip["track_id"] for t in graph["tracks"]):
-            errors.append("orphan_clip_track")
-        if errors:
-            skipped.append(
-                {
-                    "track_id": clip["track_id"],
-                    "clip": clip["name"],
-                    "source_notes": len(clip["notes"]),
-                    "reasons": errors,
-                }
-            )
-            continue
-        valid_notes = []
-        valid_indices = []
-        for note_index, note in enumerate(clip["notes"]):
-            if (
-                note["channel"] != 0
-                or note["velocity"] <= 0
-                or note["time"] < 0
-                or note["duration"] <= 0
-                or note["time"] + note["duration"] > clip["duration"]
-            ):
-                skipped.append(
-                    {
-                        "track_id": clip["track_id"],
-                        "clip": clip["name"],
-                        "source_notes": 1,
-                        "reasons": ["note_requires_unmapped_semantics"],
-                    }
-                )
-                continue
-            valid_notes.append(note)
-            valid_indices.append(note_index)
-        if valid_notes:
-            supported.append(
-                {
-                    "clip": clip,
-                    "clip_index": clip_index,
-                    "notes": valid_notes,
-                    "note_indices": valid_indices,
-                }
-            )
-    return supported, skipped
+    # Keep ordinary v1 receipts auditable when their source contains no aliases.
+    if any(c["reference"] is not None for c in graph["clips"]):
+        inventory["resolved_note_references"] = sum(
+            c.get("reference_resolved_as") == "Notes" for c in graph["clips"]
+        )
+        inventory["unresolved_clip_references"] = sum(
+            c["reference"] is not None and c.get("reference_resolved_as") != "Notes"
+            for c in graph["clips"]
+        )
+    if any(c["nested_clips"] for c in graph["clips"]):
+        inventory["resolvable_nested_note_envelopes"] = sum(
+            bool(c.get("nested_note_segments")) for c in graph["clips"]
+        )
+        inventory["unsupported_nested_envelopes"] = sum(
+            bool(c["nested_clips"]) and not c.get("nested_note_segments") for c in graph["clips"]
+        )
+    return inventory
 
 
 def _readback_matches(project, assignments: list[dict], ppq: int) -> None:
@@ -217,6 +170,21 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
     candidates, skipped = _note_clips(graph)
     if not candidates:
         raise ValueError("Source contains no eligible note clips for native FLP reconstruction")
+    # A positive source duration that rounds to zero (or spills past its
+    # playlist window) must never masquerade as a valid native MIDI note.
+    for element in candidates:
+        clip_ticks = round(element["clip"]["duration"] * baseline.ppq)
+        if clip_ticks <= 0:
+            raise ValueError("Native PPQ cannot represent positive clip duration")
+        for note in element["notes"]:
+            start_tick = round(note["time"] * baseline.ppq)
+            length_tick = round(note["duration"] * baseline.ppq)
+            if (
+                length_tick <= 0
+                or start_tick >= clip_ticks
+                or start_tick + length_tick > clip_ticks
+            ):
+                raise ValueError("Native PPQ cannot represent positive note inside clip window")
     source_track_ids = list(dict.fromkeys(c["clip"]["track_id"] for c in candidates))
     if len(candidates) > len(patterns):
         raise ValueError("Template lacks enough distinct pre-existing pattern scaffolds")
@@ -327,6 +295,28 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
                 "native_note_patterns": len(assigned),
                 "native_playlist_clips": len(assigned),
                 "native_mapped_notes": exported_notes,
+                **(
+                    {
+                        "native_referenced_note_clips": sum(
+                            x["clip"].get("reference_resolved_as") == "Notes" for x in assigned
+                        )
+                    }
+                    if any(c["reference"] is not None for c in graph["clips"])
+                    else {}
+                ),
+                **(
+                    {
+                        "native_nested_note_clips": sum(
+                            bool(x["clip"].get("nested_note_segments")) for x in assigned
+                        )
+                    }
+                    if any(c["nested_clips"] for c in graph["clips"])
+                    else {}
+                ),
+                "native_looped_note_clips": sum(
+                    x["clip"]["loop_start"] is not None for x in assigned
+                ),
+                "native_offset_note_clips": sum(x["clip"]["play_start"] != 0 for x in assigned),
                 "native_mapped_source_tracks": len(source_track_ids),
                 "native_static_tempo": 1,
                 "native_time_signature_written": True,
@@ -337,12 +327,7 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
             },
             "source_notes_with_expression_or_release": expression_count,
             "note_status": "approximated / lossy"
-            if (
-                source_notes != exported_notes
-                or quantized
-                or expression_count
-                or graph["transport"]["tempo_automation"]
-            )
+            if (skipped or quantized or expression_count or graph["transport"]["tempo_automation"])
             else "converted with declared mapping (offline only)",
             "mapped_clips": [
                 {
@@ -365,6 +350,8 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
                 "Audio clip placement, warp/stretch and sample dependencies",
                 "Mixer routing, sends, effects, automation and time-varying tempo",
                 "Native Playlist group hierarchy and source FL channel semantics",
+                "Notes sustaining across clip/loop seams, unhandled deeper/mixed "
+                "nested clips and non-Notes references",
                 "Note release/MPE expression and nonzero MIDI note channels",
             ],
             "diagnostics": graph["diagnostics"],

@@ -82,10 +82,9 @@ Mixer effect slots have separate Mix (dry/wet) and bypass controls.
 def get_fl_status() -> str:
     """Get FL Studio connection status."""
     conn = get_connection()
-    if conn.is_connected:
-        return "Connected to FL Studio via MIDI"
-    else:
-        return f"Not connected: {conn.connection_error}"
+    if conn.verify_live():
+        return "FL Studio MCP controller responded to a fresh MIDI challenge"
+    return f"Not connected: {conn.connection_error}"
 
 
 @mcp.resource("fl://project")
@@ -93,7 +92,7 @@ def get_project_info() -> dict:
     """Get current FL Studio project information."""
     conn = get_connection()
 
-    if not conn.is_connected:
+    if not conn.verify_live():
         return {"error": conn.connection_error}
 
     try:
@@ -142,12 +141,9 @@ def fl_connection_status() -> dict:
     and any error messages if not.
     """
     conn = get_connection()
-    # Eagerly attempt a connection so the reported status reflects actual
-    # reachability rather than the lazily-initialized flag.
-    try:
-        conn.ensure_connected()
-    except RuntimeError:
-        pass
+    # Recheck the real controller each time. A generic MIDI port can open
+    # successfully even while FL Studio is absent, so port-open is insufficient.
+    conn.verify_live()
     status = conn.get_status()
     return {
         "connected": status.get("connected", False),

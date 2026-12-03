@@ -34,8 +34,12 @@ class FLConnection:
         self._midi = get_midi_connection()
 
     def ensure_connected(self) -> None:
-        """Ensure connection to FL Studio is active. Raises RuntimeError if not."""
+        """Require FL-side controller proof before permitting commands."""
         self._midi.ensure_connected()
+
+    def verify_live(self) -> bool:
+        """Recheck the FL controller with a new read-only challenge."""
+        return self._midi.verify_live()
 
     @property
     def is_connected(self) -> bool:

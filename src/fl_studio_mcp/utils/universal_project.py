@@ -20,6 +20,7 @@ MAX_MEMBERS = 2048
 MAX_ELEMENTS = 250_000
 MAX_CLIPS = 10_000
 MAX_NOTES = 200_000
+MAX_NESTED_NOTE_DEPTH = 4
 MAX_RESOURCES = 2048
 
 
@@ -235,6 +236,18 @@ def read_dawproject(path: str) -> dict:
                 result["diagnostics"].append(
                     {"kind": "unresolved_routing", "track_id": track["id"], "destination": dest}
                 )
+        # XML IDs identify timelines that can be reused by linked arrangement clips.
+        # Resolve Notes only; other timeline kinds require different playback rules.
+        reference_targets: dict[str, ET.Element] = {}
+        ambiguous_reference_ids: set[str] = set()
+        for element in root.iter():
+            identifier = element.get("id")
+            if identifier:
+                if identifier in reference_targets:
+                    ambiguous_reference_ids.add(identifier)
+                else:
+                    reference_targets[identifier] = element
+
         arrangement = _child(root, "Arrangement")
         if arrangement is not None:
             for group in _descendants(arrangement, "Markers"):
@@ -276,8 +289,34 @@ def read_dawproject(path: str) -> dict:
                     length = _number(node.get("duration"), "Clip.duration", default=0)
                     if start < 0 or length < 0:
                         raise ValueError("Negative DAWproject clip time/duration")
+                    reference_id = node.get("reference")
+                    reference_kind = None
+                    note_source = node
+                    if reference_id:
+                        target = reference_targets.get(reference_id)
+                        if reference_id in ambiguous_reference_ids:
+                            reason = "ambiguous_clip_reference"
+                        elif target is None:
+                            reason = "missing_clip_reference"
+                        elif _tag(target) != "Notes":
+                            reason = "unsupported_clip_reference_type"
+                        elif len(node):
+                            reason = "conflicting_clip_reference_content"
+                        else:
+                            reason = None
+                            reference_kind = "Notes"
+                            note_source = target
+                        if reason:
+                            result["diagnostics"].append(
+                                {
+                                    "kind": reason,
+                                    "clip": node.get("name"),
+                                    "reference": reference_id,
+                                }
+                            )
                     notes = []
-                    for entry in _descendants(node, "Note"):
+                    note_elements = list(_descendants(note_source, "Note"))
+                    for entry in note_elements:
                         total_notes += 1
                         if total_notes > MAX_NOTES or len(notes) >= MAX_NOTES:
                             raise ValueError("Too many DAWproject notes in clip")
@@ -319,6 +358,112 @@ def read_dawproject(path: str) -> dict:
                                 "algorithm": entry.get("algorithm"),
                             }
                         )
+                    # DAWproject Clip->Clips nesting is recursive in Project.xsd.
+                    # Flatten only direct Notes-bearing trees with a strict depth
+                    # limit. Mixed media or unknown clip behavior invalidates the
+                    # whole candidate, never inventing note playback times.
+                    nested_segments = []
+                    nested_container = _child(node, "Clips")
+                    if nested_container is not None and note_source is node:
+                        indices = {id(entry): index for index, entry in enumerate(note_elements)}
+
+                        def read_note_segments(
+                            container: ET.Element, parent_unit: str, depth: int
+                        ) -> list[dict] | None:
+                            if (
+                                depth > MAX_NESTED_NOTE_DEPTH
+                                or not len(container)
+                                or container.get("track") not in (None, track)
+                            ):
+                                return None
+                            content_unit = container.get("timeUnit") or parent_unit
+                            segments = []
+                            for child in container:
+                                if (
+                                    _tag(child) != "Clip"
+                                    or len(child) != 1
+                                    or child.get("reference") is not None
+                                    or child.get("enable") not in (None, "true", "1")
+                                    or child.get("playStop") is not None
+                                    or any(
+                                        child.get(name) is not None
+                                        for name in ("fadeTimeUnit", "fadeInTime", "fadeOutTime")
+                                    )
+                                ):
+                                    return None
+                                timeline = child[0]
+                                kind = _tag(timeline)
+                                if kind == "Notes":
+                                    if timeline.get("track") not in (None, track) or any(
+                                        _tag(entry) != "Note" for entry in timeline
+                                    ):
+                                        return None
+                                    child_indices = [indices[id(entry)] for entry in timeline]
+                                    grandchildren = []
+                                elif kind == "Clips":
+                                    grandchildren = read_note_segments(
+                                        timeline,
+                                        child.get("contentTimeUnit") or content_unit,
+                                        depth + 1,
+                                    )
+                                    if grandchildren is None:
+                                        return None
+                                    child_indices = []
+                                else:
+                                    return None
+                                segment = {
+                                    "start": _number(child.get("time"), "NestedClip.time"),
+                                    "duration": _number(
+                                        child.get("duration"), "NestedClip.duration", default=0
+                                    ),
+                                    "play_start": _number(
+                                        child.get("playStart"), "NestedClip.playStart", default=0
+                                    ),
+                                    "loop_start": child.get("loopStart"),
+                                    "loop_end": child.get("loopEnd"),
+                                    "time_unit": content_unit,
+                                    "content_time_unit": (
+                                        child.get("contentTimeUnit")
+                                        or timeline.get("timeUnit")
+                                        or content_unit
+                                    ),
+                                    "note_indices": child_indices,
+                                }
+                                if grandchildren:
+                                    segment["children"] = grandchildren
+                                segments.append(segment)
+                            return segments
+
+                        nested_segments = (
+                            read_note_segments(
+                                nested_container, node.get("contentTimeUnit") or unit, 1
+                            )
+                            or []
+                        )
+
+                        def leaf_indices(segments: list[dict]) -> list[int]:
+                            return [
+                                index
+                                for segment in segments
+                                for index in (
+                                    leaf_indices(segment["children"])
+                                    if segment.get("children")
+                                    else segment["note_indices"]
+                                )
+                            ]
+
+                        # Every descendant note must belong to exactly one
+                        # directly owned Notes leaf; reject mixed/opaque trees.
+                        if sorted(leaf_indices(nested_segments)) != list(range(len(notes))):
+                            nested_segments = []
+                    inline_notes = _child(node, "Notes")
+                    timeline_unit = (
+                        note_source.get("timeUnit")
+                        if reference_kind
+                        else inline_notes.get("timeUnit")
+                        if inline_notes is not None
+                        else None
+                    )
                     result["clips"].append(
                         {
                             "track_id": track,
@@ -326,13 +471,15 @@ def read_dawproject(path: str) -> dict:
                             "start": start,
                             "duration": length,
                             "time_unit": unit,
-                            "content_time_unit": node.get("contentTimeUnit") or unit,
+                            "content_time_unit": (
+                                node.get("contentTimeUnit") or timeline_unit or unit
+                            ),
                             "play_start": _number(
                                 node.get("playStart"), "Clip.playStart", default=0
                             ),
                             "loop_start": node.get("loopStart"),
                             "loop_end": node.get("loopEnd"),
-                            "reference": node.get("reference"),
+                            "reference": reference_id,
                             "notes": notes,
                             "audio": audio,
                             "nested_clips": [
@@ -352,6 +499,10 @@ def read_dawproject(path: str) -> dict:
                             },
                         }
                     )
+                    if reference_kind:
+                        result["clips"][-1]["reference_resolved_as"] = reference_kind
+                    if nested_segments:
+                        result["clips"][-1]["nested_note_segments"] = nested_segments
                     # Nested Clips can hold offset media/warps. Preserve the outer
                     # playback envelope rather than double-counting inner clips.
                     return

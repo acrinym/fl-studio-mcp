@@ -917,6 +917,18 @@ def write_response(response: dict):
 def dispatch_command(action: str, params: dict) -> dict:
     """Route command to appropriate handler and return result."""
 
+    # Read-only challenge/response proves that the FL Studio-side controller
+    # handled this transaction. A generic MIDI port opening is not proof.
+    if action == "mcp.ping":
+        nonce = params.get("nonce") if isinstance(params, dict) else None
+        if (
+            not isinstance(nonce, str)
+            or len(nonce) != 32
+            or any(char not in "0123456789abcdef" for char in nonce)
+        ):
+            return {"error": "Invalid MCP controller challenge"}
+        return {"pong": nonce}
+
     # Transport commands
     if action == "transport.start":
         return handle_transport_start()
