@@ -214,8 +214,13 @@ pip install -e .
 #### Windows (loopMIDI)
 
 1. Download and install [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
-2. Create a virtual port (any name works)
-3. Keep loopMIDI running while using FL Studio
+2. Create a virtual port named **FLStudioMCP** (recommended). For a
+   differently named port, set `FL_STUDIO_MCP_MIDI_PORT` to that exact
+   output-port name in the MCP server's environment.
+3. Keep loopMIDI running while using FL Studio. The server will **not**
+   fall back to your first available MIDI instrument: it must receive a fresh,
+   matching read-only challenge reply from the installed FL Studio MCP controller
+   before calling the application connected.
 
 #### Linux (nothing to install)
 
@@ -630,7 +635,12 @@ are.
 1. Ensure FL Studio is running
 2. Check that the FLStudioMCP controller is enabled in MIDI Settings
 3. On Mac, verify IAC Driver is enabled in Audio MIDI Setup
-4. On Windows, verify loopMIDI is running
+4. On Windows, verify loopMIDI is running, with an unambiguous named virtual
+   cable (prefer **FLStudioMCP**), or explicitly set `FL_STUDIO_MCP_MIDI_PORT`.
+   **Re-copy the current** `fl_controller/device_FLStudioMCP.py` into
+   FL Studio's Hardware/FLStudioMCP controller directory: the server now
+   requires a fresh controller-supported `mcp.ping` challenge. A MIDI port
+   opening alone is not evidence that FL Studio is responding.
 5. On Linux/Wine, run `aconnect -l` - while FL Studio is running, "Midi Through Port-0" should show a connection to the Wine MIDI client
 6. Restart FL Studio after enabling the controller
 
