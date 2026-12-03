@@ -314,7 +314,8 @@ def read_dawproject(path: str) -> dict:
                                 }
                             )
                     notes = []
-                    for entry in _descendants(note_source, "Note"):
+                    note_elements = list(_descendants(note_source, "Note"))
+                    for entry in note_elements:
                         total_notes += 1
                         if total_notes > MAX_NOTES or len(notes) >= MAX_NOTES:
                             raise ValueError("Too many DAWproject notes in clip")
@@ -356,6 +357,55 @@ def read_dawproject(path: str) -> dict:
                                 "algorithm": entry.get("algorithm"),
                             }
                         )
+                    nested_segments = []
+                    nested_container = _child(node, "Clips")
+                    if nested_container is not None and note_source is node:
+                        # Only accept a single level of direct Notes-bearing Clips.
+                        # Mixed audio/warps or a second nested level stays unsupported.
+                        indices = {id(entry): index for index, entry in enumerate(note_elements)}
+                        nested_unit = (
+                            nested_container.get("timeUnit") or node.get("contentTimeUnit") or unit
+                        )
+                        valid_nested = bool(len(nested_container))
+                        for child in nested_container:
+                            note_timeline = _child(child, "Notes")
+                            if (
+                                _tag(child) != "Clip"
+                                or note_timeline is None
+                                or len(child) != 1
+                                or child.get("reference") is not None
+                                or child.get("enable") not in (None, "true", "1")
+                                or child.get("playStop") is not None
+                                or nested_container.get("track") not in (None, track)
+                                or note_timeline.get("track") not in (None, track)
+                                or any(_tag(other) != "Note" for other in note_timeline)
+                            ):
+                                valid_nested = False
+                                break
+                            nested_segments.append(
+                                {
+                                    "start": _number(child.get("time"), "NestedClip.time"),
+                                    "duration": _number(
+                                        child.get("duration"), "NestedClip.duration", default=0
+                                    ),
+                                    "play_start": _number(
+                                        child.get("playStart"), "NestedClip.playStart", default=0
+                                    ),
+                                    "loop_start": child.get("loopStart"),
+                                    "loop_end": child.get("loopEnd"),
+                                    "time_unit": nested_unit,
+                                    "content_time_unit": (
+                                        child.get("contentTimeUnit")
+                                        or note_timeline.get("timeUnit")
+                                        or nested_unit
+                                    ),
+                                    "note_indices": [indices[id(entry)] for entry in note_timeline],
+                                }
+                            )
+                        if not valid_nested or sum(
+                            len(s["note_indices"]) for s in nested_segments
+                        ) != len(notes):
+                            nested_segments = []
                     inline_notes = _child(node, "Notes")
                     timeline_unit = (
                         note_source.get("timeUnit")
@@ -401,6 +451,8 @@ def read_dawproject(path: str) -> dict:
                     )
                     if reference_kind:
                         result["clips"][-1]["reference_resolved_as"] = reference_kind
+                    if nested_segments:
+                        result["clips"][-1]["nested_note_segments"] = nested_segments
                     # Nested Clips can hold offset media/warps. Preserve the outer
                     # playback envelope rather than double-counting inner clips.
                     return

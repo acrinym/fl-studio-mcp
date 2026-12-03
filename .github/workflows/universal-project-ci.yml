@@ -56,4 +56,5 @@ jobs:
             src/fl_studio_mcp/utils/native_flp_template.py \
             tests/test_native_flp_template.py \
             tests/test_native_clip_playback.py \
-            tests/test_native_linked_note_clips.py
+            tests/test_native_linked_note_clips.py \
+            tests/test_native_nested_note_clips.py

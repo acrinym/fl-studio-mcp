@@ -64,6 +64,13 @@ def _source_feature_inventory(graph: dict) -> dict:
             c["reference"] is not None and c.get("reference_resolved_as") != "Notes"
             for c in graph["clips"]
         )
+    if any(c["nested_clips"] for c in graph["clips"]):
+        inventory["resolvable_nested_note_envelopes"] = sum(
+            bool(c.get("nested_note_segments")) for c in graph["clips"]
+        )
+        inventory["unsupported_nested_envelopes"] = sum(
+            bool(c["nested_clips"]) and not c.get("nested_note_segments") for c in graph["clips"]
+        )
     return inventory
 
 
@@ -295,6 +302,15 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
                         )
                     }
                     if any(c["reference"] is not None for c in graph["clips"])
+                    else {}
+                ),
+                **(
+                    {
+                        "native_nested_note_clips": sum(
+                            bool(x["clip"].get("nested_note_segments")) for x in assigned
+                        )
+                    }
+                    if any(c["nested_clips"] for c in graph["clips"])
                     else {}
                 ),
                 "native_looped_note_clips": sum(

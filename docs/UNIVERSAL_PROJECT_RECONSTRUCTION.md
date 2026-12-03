@@ -23,9 +23,11 @@ handoff for FL Studio, with explicit per-feature fidelity accounting.
   audio stretch/warps, per-note expression, complex clip instancing, routing,
   note automation, and tempo ramps are **NOT rebuilt inside FL Studio**.
   Conservative native reconstruction supports unique `Notes` timeline aliases,
-  beat-time playback offsets and bounded loop repeats; nested/referenced
-  non-note timelines remain unconverted. Nested note clips without a verified
-  time mapping are counted but skipped, never exported at unqualified ticks.
+  beat-time playback offsets, bounded loop repeats and one-level direct
+  Notes-bearing child `Clips` timelines with explicit child/parent playback
+  transforms. Nested audio, mixed content and deeper/non-Notes timeline
+  references remain unconverted; incomplete timings are accounted for rather
+  than exported at invented ticks.
 * MIDI clips are flattened per source track into positioned time events; effects
   and audio source files are retained in their original bytes, not recreated as
   an FL Studio mixer/Playlist project. Missing files and unsupported timing

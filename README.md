@@ -62,8 +62,11 @@ with supported note patterns, Playlist placements, static tempo and actual
 native project-meter events. Beat-time clip content with supported nonzero
 `playStart` and finite `loopStart`/`loopEnd` is now mapped into pattern-local
 notes. Linked MIDI clips that reference a uniquely identified DAWproject
-`Notes` timeline also become separate native patterns, preserving the source
-clip positions. Missing, ambiguous, or unsupported references remain explicit
+`Notes` timeline also become separate native patterns. A conservative
+one-level `Clips` timeline with direct `Clip` → `Notes` children can now be
+flattened into the parent's actual native pattern, including child playback
+offsets and bounded repeats. More complex nesting and mixed audio remain
+unsupported. Missing, ambiguous, or unsupported references remain explicit
 losses. Notes spanning playback boundaries are accounted for, and
 unrepresentable native PPQ durations are rejected.
 The output is re-read and structurally verified, including notes and clips. Existing source

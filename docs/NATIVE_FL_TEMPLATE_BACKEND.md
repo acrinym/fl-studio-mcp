@@ -65,9 +65,21 @@ clips whose `reference` resolves uniquely to an in-document `Notes` timeline
 are also written as separate native patterns at their own Playlist locations.
 Unresolved, ambiguous, conflicting, or non-Notes references are reported as
 unsupported rather than bound to an unrelated pattern. Reference targets with
-seconds-based note timing are not mapped as beat-time MIDI. The native
-source-to-FLP audit recomputes playback windows and validates every emitted
-note and Playlist placement from the original DAWproject.
+seconds-based note timing are not mapped as beat-time MIDI.
+
+A supported **one-level nested MIDI timeline** is an outer beat-time `Clip`
+containing `Clips` with direct, Notes-only child `Clip` elements. Child
+arrangement offsets, playback starts and bounded loop windows map their played
+notes into the parent pattern's content timeline; the outer clip's own
+playStart/loop then determines audible parent events. Both levels use the
+original source note indices; the native receipt separately counts qualified
+nested envelopes. If a child note spans its own playback seam, that
+occurrence is skipped with `nested_note_crosses_playback_boundary`.
+Unsupported deeper nesting, audio, or mixed content receives no fabricated
+native mapping. All intermediate and final notes share one call-wide
+expansion budget. The independent source-to-FLP audit recomputes playback
+windows and validates every emitted note and Playlist placement from the
+original DAWproject.
 
 A source note that spans a clip entry/exit or loop seam is **not**
 retriggered or shortened speculatively; that occurrence is skipped with an
@@ -85,10 +97,10 @@ The meter is patched only when the FL-authored scaffold contains exactly
 one numerator event (0x11) and one denominator event (0x12). No proprietary
 file reserialization or guessed event insertion occurs.
 
-NOT reconstructed: nested clips and non-Notes timeline references, source
-note sustain across clip or loop seams, nonzero MIDI channels,
-expression/release, embedded and
-external audio, warping or time-stretch, plugins/vendor preset state, mixer
+NOT reconstructed: deeper/mixed nested Clips or non-Notes timeline references,
+source note sustain across child or parent clip/loop seams, nonzero MIDI
+channels, expression/release, embedded and external audio, warping or
+time-stretch, plugins/vendor preset state, mixer
 buses/sends, routing, automation curves, tempo ramps, Playlist hierarchy,
 other arrangement versions, and actual FL Studio app compatibility. Unsupported
 source material remains in the graph JSON and is explicitly accounted for.

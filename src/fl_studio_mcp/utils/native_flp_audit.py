@@ -160,6 +160,15 @@ def audit_native_flp_bundle(output_dir: str, source_path: str) -> dict:
             if any(c["reference"] is not None for c in graph["clips"])
             else {}
         ),
+        **(
+            {
+                "native_nested_note_clips": sum(
+                    bool(x["clip"].get("nested_note_segments")) for x in assigned
+                )
+            }
+            if any(c["nested_clips"] for c in graph["clips"])
+            else {}
+        ),
         "native_looped_note_clips": sum(x["clip"]["loop_start"] is not None for x in assigned),
         "native_offset_note_clips": sum(x["clip"]["play_start"] != 0 for x in assigned),
         "native_mapped_source_tracks": len(slots),
