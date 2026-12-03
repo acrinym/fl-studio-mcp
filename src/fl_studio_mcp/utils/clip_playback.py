@@ -90,6 +90,79 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
         skipped.append(record)
         total_skipped_occurrences += occurrences
 
+    def nested_note_count(segments: list[dict]) -> int:
+        """Count original leaf notes, even when a whole subtree is unsupported."""
+        return sum(
+            nested_note_count(segment["children"])
+            if segment.get("children")
+            else len(segment["note_indices"])
+            for segment in segments
+        )
+
+    def expand_nested(segments: list[dict], clip: dict) -> list[tuple[int, dict]]:
+        """Flatten an approved child playback tree bottom-up into parent time."""
+        nonlocal total_window_checks, total_intermediate_notes
+        flattened = []
+        for segment in segments:
+            children = segment.get("children")
+            source_count = nested_note_count(children) if children else len(segment["note_indices"])
+            if (
+                segment["time_unit"] != "beats"
+                or segment["content_time_unit"] != "beats"
+                or segment["start"] < 0
+                or segment["duration"] <= 0
+            ):
+                append_skip(_skip(clip, source_count, "unsupported_nested_clip_window"))
+                continue
+            windows, error = _playback_windows(segment)
+            if error:
+                append_skip(_skip(clip, source_count, "nested_" + error))
+                continue
+            inputs = (
+                expand_nested(children, clip)
+                if children
+                else [(i, clip["notes"][i]) for i in segment["note_indices"]]
+            )
+            checks = len(windows) * len(inputs)
+            if total_window_checks + checks > MAX_NOTE_WINDOW_CHECKS:
+                raise ValueError("Native clip playback call-wide scan budget exceeded")
+            total_window_checks += checks
+            for note_index, note in inputs:
+                note_start, note_end = note["time"], note["time"] + note["duration"]
+                encountered = False
+                for begin, end, local_at in windows:
+                    if note_start >= end - TOLERANCE or note_end <= begin + TOLERANCE:
+                        continue
+                    encountered = True
+                    if note_start < begin - TOLERANCE or note_end > end + TOLERANCE:
+                        append_skip(
+                            _skip(
+                                clip,
+                                1,
+                                "nested_note_crosses_playback_boundary",
+                                note_index=note_index,
+                            )
+                        )
+                        continue
+                    if total_intermediate_notes + total_emitted_notes >= MAX_EXPANDED_NOTES:
+                        raise ValueError(
+                            "Native clip playback call-wide mapped-note budget exceeded"
+                        )
+                    mapped = dict(note)
+                    mapped["time"] = segment["start"] + local_at + max(0.0, note_start - begin)
+                    flattened.append((note_index, mapped))
+                    total_intermediate_notes += 1
+                if not encountered:
+                    append_skip(
+                        _skip(
+                            clip,
+                            1,
+                            "outside_nested_playback_window",
+                            note_index=note_index,
+                        )
+                    )
+        return flattened
+
     for clip_index, clip in enumerate(graph["clips"]):
         if not clip["notes"] and clip["reference"] is None:
             continue
@@ -102,6 +175,15 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
             reasons.append("nested_clip_timing_not_resolved")
         if clip["start"] < 0 or clip["duration"] <= 0:
             reasons.append("invalid_clip_window")
+        controls = clip.get("fade", {})
+        if controls.get("enable") not in (None, "true", "1"):
+            reasons.append("disabled_source_clip")
+        if controls.get("playStop") is not None:
+            reasons.append("unsupported_play_stop")
+        if any(
+            controls.get(name) is not None for name in ("fadeTimeUnit", "fadeInTime", "fadeOutTime")
+        ):
+            reasons.append("unsupported_clip_fade")
         if clip["track_id"] not in track_ids:
             reasons.append("orphan_clip_track")
         if reasons:
@@ -122,57 +204,7 @@ def qualified_note_clips(graph: dict) -> tuple[list[dict], list[dict]]:
             append_skip(_skip(clip, len(clip["notes"]), error))
             continue
         nested = clip.get("nested_note_segments")
-        entries = [] if nested else list(enumerate(clip["notes"]))
-        if nested:
-            for segment in clip["nested_note_segments"]:
-                indices = segment["note_indices"]
-                if (
-                    segment["time_unit"] != "beats"
-                    or segment["content_time_unit"] != "beats"
-                    or segment["start"] < 0
-                    or segment["duration"] <= 0
-                ):
-                    append_skip(_skip(clip, len(indices), "unsupported_nested_clip_window"))
-                    continue
-                inner_windows, inner_error = _playback_windows(segment)
-                if inner_error:
-                    append_skip(_skip(clip, len(indices), "nested_" + inner_error))
-                    continue
-                inner_checks = len(inner_windows) * len(indices)
-                if total_window_checks + inner_checks > MAX_NOTE_WINDOW_CHECKS:
-                    raise ValueError("Native clip playback call-wide scan budget exceeded")
-                total_window_checks += inner_checks
-                for note_index in indices:
-                    note = clip["notes"][note_index]
-                    note_start = note["time"]
-                    note_end = note_start + note["duration"]
-                    encountered = False
-                    for begin, end, local_at in inner_windows:
-                        if note_start >= end - TOLERANCE or note_end <= begin + TOLERANCE:
-                            continue
-                        encountered = True
-                        if note_start < begin - TOLERANCE or note_end > end + TOLERANCE:
-                            append_skip(
-                                _skip(
-                                    clip,
-                                    1,
-                                    "nested_note_crosses_playback_boundary",
-                                    note_index=note_index,
-                                )
-                            )
-                            continue
-                        if total_intermediate_notes + total_emitted_notes >= MAX_EXPANDED_NOTES:
-                            raise ValueError(
-                                "Native clip playback call-wide mapped-note budget exceeded"
-                            )
-                        mapped = dict(note)
-                        mapped["time"] = segment["start"] + local_at + max(0.0, note_start - begin)
-                        entries.append((note_index, mapped))
-                        total_intermediate_notes += 1
-                    if not encountered:
-                        append_skip(
-                            _skip(clip, 1, "outside_nested_playback_window", note_index=note_index)
-                        )
+        entries = expand_nested(nested, clip) if nested else list(enumerate(clip["notes"]))
         checks = len(windows) * len(entries)
         if checks > MAX_NOTE_WINDOW_CHECKS:
             append_skip(_skip(clip, len(clip["notes"]), "note_expansion_limit_exceeded"))

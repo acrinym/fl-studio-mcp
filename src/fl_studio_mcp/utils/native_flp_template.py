@@ -350,7 +350,8 @@ def build_native_flp_from_template(source_path: str, template_path: str, output_
                 "Audio clip placement, warp/stretch and sample dependencies",
                 "Mixer routing, sends, effects, automation and time-varying tempo",
                 "Native Playlist group hierarchy and source FL channel semantics",
-                "Notes sustaining across clip/loop seams, nested/referenced clip semantics",
+                "Notes sustaining across clip/loop seams, unhandled deeper/mixed "
+                "nested clips and non-Notes references",
                 "Note release/MPE expression and nonzero MIDI note channels",
             ],
             "diagnostics": graph["diagnostics"],

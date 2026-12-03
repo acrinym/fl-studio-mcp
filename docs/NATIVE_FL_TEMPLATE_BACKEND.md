@@ -67,19 +67,25 @@ Unresolved, ambiguous, conflicting, or non-Notes references are reported as
 unsupported rather than bound to an unrelated pattern. Reference targets with
 seconds-based note timing are not mapped as beat-time MIDI.
 
-A supported **one-level nested MIDI timeline** is an outer beat-time `Clip`
-containing `Clips` with direct, Notes-only child `Clip` elements. Child
-arrangement offsets, playback starts and bounded loop windows map their played
-notes into the parent pattern's content timeline; the outer clip's own
-playStart/loop then determines audible parent events. Both levels use the
-original source note indices; the native receipt separately counts qualified
-nested envelopes. If a child note spans its own playback seam, that
-occurrence is skipped with `nested_note_crosses_playback_boundary`.
-Unsupported deeper nesting, audio, or mixed content receives no fabricated
-native mapping. All intermediate and final notes share one call-wide
-expansion budget. The independent source-to-FLP audit recomputes playback
-windows and validates every emitted note and Playlist placement from the
-original DAWproject.
+A supported **bounded recursively nested MIDI timeline** is an outer
+beat-time `Clip` containing `Clips` with up to four nested child `Clip`
+levels that ultimately own direct `Notes` timelines. The original source
+note IDs, ordered child timing transforms, playback starts and bounded loop
+windows are preserved. Each level projects notes into its parent's content
+timeline, then the outer clip determines audible output. A note crossing
+any child's playback seam is skipped with
+`nested_note_crosses_playback_boundary` rather than assigned fictitious
+sustain; any final outer seam also remains lossy. Disabled or playStop-
+truncated outer clips are explicitly rejected, and unsupported child control
+semantics, deeper nesting, audio, non-beat time units or mixed content receive
+no fabricated native mapping. Every intermediate and final note copy and
+playback window scan shares the same operation-wide bounded budget.
+The receipt records qualified nested envelopes, and the independent source-
+to-FLP audit recomputes the mapping and validates every native note and
+Playlist placement. These nested note transforms belong to the **optional
+native template backend**. The separate generic MIDI import bundle still
+reports nested and repeated clips as unsupported rather than inventing a
+different playable timeline.
 
 A source note that spans a clip entry/exit or loop seam is **not**
 retriggered or shortened speculatively; that occurrence is skipped with an

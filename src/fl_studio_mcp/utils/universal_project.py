@@ -20,6 +20,7 @@ MAX_MEMBERS = 2048
 MAX_ELEMENTS = 250_000
 MAX_CLIPS = 10_000
 MAX_NOTES = 200_000
+MAX_NESTED_NOTE_DEPTH = 4
 MAX_RESOURCES = 2048
 
 
@@ -357,33 +358,60 @@ def read_dawproject(path: str) -> dict:
                                 "algorithm": entry.get("algorithm"),
                             }
                         )
+                    # DAWproject Clip->Clips nesting is recursive in Project.xsd.
+                    # Flatten only direct Notes-bearing trees with a strict depth
+                    # limit. Mixed media or unknown clip behavior invalidates the
+                    # whole candidate, never inventing note playback times.
                     nested_segments = []
                     nested_container = _child(node, "Clips")
                     if nested_container is not None and note_source is node:
-                        # Only accept a single level of direct Notes-bearing Clips.
-                        # Mixed audio/warps or a second nested level stays unsupported.
                         indices = {id(entry): index for index, entry in enumerate(note_elements)}
-                        nested_unit = (
-                            nested_container.get("timeUnit") or node.get("contentTimeUnit") or unit
-                        )
-                        valid_nested = bool(len(nested_container))
-                        for child in nested_container:
-                            note_timeline = _child(child, "Notes")
+
+                        def read_note_segments(
+                            container: ET.Element, parent_unit: str, depth: int
+                        ) -> list[dict] | None:
                             if (
-                                _tag(child) != "Clip"
-                                or note_timeline is None
-                                or len(child) != 1
-                                or child.get("reference") is not None
-                                or child.get("enable") not in (None, "true", "1")
-                                or child.get("playStop") is not None
-                                or nested_container.get("track") not in (None, track)
-                                or note_timeline.get("track") not in (None, track)
-                                or any(_tag(other) != "Note" for other in note_timeline)
+                                depth > MAX_NESTED_NOTE_DEPTH
+                                or not len(container)
+                                or container.get("track") not in (None, track)
                             ):
-                                valid_nested = False
-                                break
-                            nested_segments.append(
-                                {
+                                return None
+                            content_unit = container.get("timeUnit") or parent_unit
+                            segments = []
+                            for child in container:
+                                if (
+                                    _tag(child) != "Clip"
+                                    or len(child) != 1
+                                    or child.get("reference") is not None
+                                    or child.get("enable") not in (None, "true", "1")
+                                    or child.get("playStop") is not None
+                                    or any(
+                                        child.get(name) is not None
+                                        for name in ("fadeTimeUnit", "fadeInTime", "fadeOutTime")
+                                    )
+                                ):
+                                    return None
+                                timeline = child[0]
+                                kind = _tag(timeline)
+                                if kind == "Notes":
+                                    if timeline.get("track") not in (None, track) or any(
+                                        _tag(entry) != "Note" for entry in timeline
+                                    ):
+                                        return None
+                                    child_indices = [indices[id(entry)] for entry in timeline]
+                                    grandchildren = []
+                                elif kind == "Clips":
+                                    grandchildren = read_note_segments(
+                                        timeline,
+                                        child.get("contentTimeUnit") or content_unit,
+                                        depth + 1,
+                                    )
+                                    if grandchildren is None:
+                                        return None
+                                    child_indices = []
+                                else:
+                                    return None
+                                segment = {
                                     "start": _number(child.get("time"), "NestedClip.time"),
                                     "duration": _number(
                                         child.get("duration"), "NestedClip.duration", default=0
@@ -393,18 +421,40 @@ def read_dawproject(path: str) -> dict:
                                     ),
                                     "loop_start": child.get("loopStart"),
                                     "loop_end": child.get("loopEnd"),
-                                    "time_unit": nested_unit,
+                                    "time_unit": content_unit,
                                     "content_time_unit": (
                                         child.get("contentTimeUnit")
-                                        or note_timeline.get("timeUnit")
-                                        or nested_unit
+                                        or timeline.get("timeUnit")
+                                        or content_unit
                                     ),
-                                    "note_indices": [indices[id(entry)] for entry in note_timeline],
+                                    "note_indices": child_indices,
                                 }
+                                if grandchildren:
+                                    segment["children"] = grandchildren
+                                segments.append(segment)
+                            return segments
+
+                        nested_segments = (
+                            read_note_segments(
+                                nested_container, node.get("contentTimeUnit") or unit, 1
                             )
-                        if not valid_nested or sum(
-                            len(s["note_indices"]) for s in nested_segments
-                        ) != len(notes):
+                            or []
+                        )
+
+                        def leaf_indices(segments: list[dict]) -> list[int]:
+                            return [
+                                index
+                                for segment in segments
+                                for index in (
+                                    leaf_indices(segment["children"])
+                                    if segment.get("children")
+                                    else segment["note_indices"]
+                                )
+                            ]
+
+                        # Every descendant note must belong to exactly one
+                        # directly owned Notes leaf; reject mixed/opaque trees.
+                        if sorted(leaf_indices(nested_segments)) != list(range(len(notes))):
                             nested_segments = []
                     inline_notes = _child(node, "Notes")
                     timeline_unit = (

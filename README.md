@@ -63,10 +63,10 @@ native project-meter events. Beat-time clip content with supported nonzero
 `playStart` and finite `loopStart`/`loopEnd` is now mapped into pattern-local
 notes. Linked MIDI clips that reference a uniquely identified DAWproject
 `Notes` timeline also become separate native patterns. A conservative
-one-level `Clips` timeline with direct `Clip` → `Notes` children can now be
-flattened into the parent's actual native pattern, including child playback
-offsets and bounded repeats. More complex nesting and mixed audio remain
-unsupported. Missing, ambiguous, or unsupported references remain explicit
+nested `Clips` timeline, limited to four child levels of direct
+`Clip` → `Notes` leaves, can now be flattened into the parent's actual
+native pattern, including every level's playback offsets and finite loops.
+Deeper nesting, mixed audio, and non-Notes content remain unsupported. Missing, ambiguous, or unsupported references remain explicit
 losses. Notes spanning playback boundaries are accounted for, and
 unrepresentable native PPQ durations are rejected.
 The output is re-read and structurally verified, including notes and clips. Existing source
@@ -74,6 +74,9 @@ and template files are untouched; FL Studio is never launched by these tools.
 **Native FLP creation is not proof that FL Studio opens/saves it**, and no
 plugins, audio clips, automation, routing or stretched samples are restored.
 The detailed native fidelity receipt keeps the incomplete state explicit.
+The separate portable MIDI bundle has a narrower time-mapping contract: it
+still marks looped, nested and referenced clips as unsupported, and will not
+emit notes from disabled, playStop-truncated or faded clips as if they played.
 `fl_audit_native_reconstruction(output_dir, source_path)` independently
 reparses the original DAWproject and generated native FLP, compares source/FLP
 note and Playlist mappings (including velocity and duplicate counts), checks

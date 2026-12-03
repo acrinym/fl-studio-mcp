@@ -156,8 +156,6 @@ def test_inner_clip_loop_repeats_notes_before_parent_window_mapping(tmp_path):
     [
         '<Clip time="1" duration="2"><Audio sampleRate="44100" channels="2" '
         'duration="2"><File path="audio/sample.wav"/></Audio></Clip>',
-        '<Clip time="1" duration="2"><Clips><Clip time="0" duration="1">'
-        f"<Notes>{_note()}</Notes></Clip></Clips></Clip>",
         f'<Clip time="1" duration="2" reference="unknown"><Notes>{_note()}</Notes></Clip>',
     ],
 )
@@ -226,6 +224,7 @@ def test_tampered_nested_mapping_receipt_is_rejected_by_independent_audit(tmp_pa
     [
         ('enable="false"', ""),
         ('playStop="1"', ""),
+        ('fadeInTime="0.25"', ""),
         ("", 'track="some-other-track"'),
     ],
 )
@@ -238,3 +237,142 @@ def test_muted_truncated_or_rerouted_nested_content_is_not_falsely_mapped(
     mapped, skipped = qualified_note_clips(graph)
     assert mapped == []
     assert skipped[0]["reasons"] == ["nested_clip_timing_not_resolved"]
+
+
+def _compound_child(time, duration, child_clips, *, attrs="", unit="beats"):
+    """A child Clip that owns another Clips timeline instead of direct Notes."""
+    return (
+        f'<Clip time="{time}" duration="{duration}" {attrs}>'
+        f'<Clips timeUnit="{unit}">{child_clips}</Clips></Clip>'
+    )
+
+
+def test_two_level_nested_note_clip_maps_actual_native_pattern(tmp_path):
+    leaf = _child(2, 3, _note(key=64, time=0.5))
+    middle = _compound_child(1, 6, leaf)
+    source = _source(tmp_path, middle)
+    graph = read_dawproject(str(source))
+    tree = graph["clips"][0]["nested_note_segments"]
+    assert tree[0]["children"][0]["note_indices"] == [0]
+    mapped, skipped = qualified_note_clips(graph)
+    assert skipped == []
+    assert [(n["key"], n["time"]) for n in mapped[0]["notes"]] == [(64, 3.5)]
+    native, receipt = _write_native(tmp_path, source)
+    assert [(n.key, n.position) for n in native.notes] == [(64, 336)]
+    assert [(p.position, p.length) for p in native.playlist] == [(768, 768)]
+    assert receipt["mapped_clips"][0]["source_note_indices"] == [0]
+    assert receipt["mapped_feature_inventory"]["native_nested_note_clips"] == 1
+
+
+def test_three_level_nested_note_clip_keeps_each_relative_offset(tmp_path):
+    leaf = _child(0.5, 1, _note(key=70, time=0.25, duration=0.25))
+    child2 = _compound_child(1.5, 4, leaf)
+    child1 = _compound_child(2, 5, child2)
+    source = _source(tmp_path, child1)
+    mapped, skipped = qualified_note_clips(read_dawproject(str(source)))
+    assert skipped == []
+    assert [(n["key"], n["time"]) for n in mapped[0]["notes"]] == [(70, 4.25)]
+    native, _ = _write_native(tmp_path, source)
+    assert [(n.key, n.position, n.length) for n in native.notes] == [(70, 408, 24)]
+
+
+def test_recursive_child_and_outer_loop_multiplicity_without_fabricated_sustain(tmp_path):
+    leaf = _child(0.5, 1, _note(key=60, time=0.25, duration=0.25))
+    middle = _compound_child(1, 4, leaf, attrs='loopStart="0" loopEnd="2"')
+    source = _source(tmp_path, middle, outer_attrs='loopStart="0" loopEnd="4"')
+    native, receipt = _write_native(tmp_path, source)
+    assert sorted(n.position for n in native.notes) == [168, 360, 552, 744]
+    assert receipt["source_notes"] == 1
+    assert receipt["exported_notes"] == 4
+    assert receipt["mapped_clips"][0]["source_note_indices"] == [0, 0, 0, 0]
+    assert receipt["note_status"] == "converted with declared mapping (offline only)"
+
+
+@pytest.mark.parametrize("wrapper_count, supported", [(3, True), (4, False)])
+def test_recursion_depth_bound_is_explicit(tmp_path, wrapper_count, supported):
+    inner = _child(0, 1, _note(key=67, time=0.25, duration=0.25))
+    for _ in range(wrapper_count):
+        inner = _compound_child(0, 1, inner)
+    source = _source(tmp_path, inner)
+    graph = read_dawproject(str(source))
+    assert bool(graph["clips"][0].get("nested_note_segments")) is supported
+    mapped, skipped = qualified_note_clips(graph)
+    if supported:
+        assert [(n["key"], n["time"]) for n in mapped[0]["notes"]] == [(67, 0.25)]
+        assert skipped == []
+    else:
+        assert mapped == []
+        assert skipped[0]["reasons"] == ["nested_clip_timing_not_resolved"]
+
+
+def test_mixed_recursive_tree_is_refused_without_partial_note_mapping(tmp_path):
+    allowed = _compound_child(0, 2, _child(0, 1, _note()))
+    unsupported = (
+        '<Clip time="3" duration="1"><Audio channels="2" sampleRate="44100">'
+        '<File path="media/example.wav"/></Audio></Clip>'
+    )
+    graph = read_dawproject(str(_source(tmp_path, allowed + unsupported)))
+    assert len(graph["clips"][0]["notes"]) == 1
+    assert not graph["clips"][0].get("nested_note_segments")
+    assert qualified_note_clips(graph)[0] == []
+    assert qualified_note_clips(graph)[1][0]["reasons"] == ["nested_clip_timing_not_resolved"]
+
+
+@pytest.mark.parametrize(
+    ("attrs", "expected"),
+    [
+        ('enable="false"', "disabled_source_clip"),
+        ('playStop="3"', "unsupported_play_stop"),
+        ('fadeInTime="0.25"', "unsupported_clip_fade"),
+        ('enable="unexpected"', "disabled_source_clip"),
+    ],
+)
+def test_disabled_or_truncated_parent_clips_are_not_exported(tmp_path, attrs, expected):
+    graph = read_dawproject(str(_source(tmp_path, _child(0, 1, _note()), outer_attrs=attrs)))
+    mapped, skipped = qualified_note_clips(graph)
+    assert mapped == []
+    assert expected in skipped[0]["reasons"]
+    assert skipped[0]["source_notes"] == 1
+
+
+def test_intermediate_seconds_unit_is_not_interpreted_as_beats(tmp_path):
+    leaf = _child(0, 1, _note())
+    middle = _compound_child(1, 2, leaf, unit="seconds")
+    graph = read_dawproject(str(_source(tmp_path, middle)))
+    assert graph["clips"][0]["nested_note_segments"][0]["children"][0]["time_unit"] == "seconds"
+    mapped, skipped = qualified_note_clips(graph)
+    assert mapped == []
+    assert skipped[0]["reasons"] == ["unsupported_nested_clip_window"]
+
+
+def test_deep_nested_note_seam_loss_has_original_note_index(tmp_path):
+    safe = _note(key=60, time=0.25, duration=0.25)
+    crosses = _note(key=65, time=0.75, duration=0.5)
+    leaf = _child(0, 1, safe + crosses)
+    middle = _compound_child(1, 2, leaf)
+    source = _source(tmp_path, middle)
+    native, receipt = _write_native(tmp_path, source)
+    assert [(n.key, n.position) for n in native.notes] == [(60, 120)]
+    assert receipt["note_status"] == "approximated / lossy"
+    assert receipt["mapped_clips"][0]["source_note_indices"] == [0]
+    assert any(
+        item["reasons"] == ["nested_note_crosses_playback_boundary"]
+        and item.get("source_note_index") == 1
+        for item in receipt["skipped"]
+    )
+
+
+def test_recursive_expansion_counts_each_intermediate_note_and_refuses_publish(
+    tmp_path, monkeypatch
+):
+    leaf = _child(0, 1, _note())
+    middle = _compound_child(1, 2, leaf)
+    source = _source(tmp_path, middle)
+    monkeypatch.setattr(clip_playback, "MAX_EXPANDED_NOTES", 2)
+    with pytest.raises(ValueError, match="call-wide mapped-note budget exceeded"):
+        qualified_note_clips(read_dawproject(str(source)))
+    pytest.importorskip("flpkit")
+    output = tmp_path / "not-published"
+    with pytest.raises(ValueError, match="call-wide mapped-note budget exceeded"):
+        build_native_flp_from_template(str(source), str(TEMPLATE), str(output))
+    assert not output.exists()
